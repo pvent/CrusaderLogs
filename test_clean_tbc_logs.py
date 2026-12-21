@@ -31,7 +31,7 @@ class EncounterDefinitionsTests(unittest.TestCase):
 
         self.assertEqual(
             [(encounter.encounter_id, encounter.status) for encounter in encounters],
-            [(650, "completed"), (1194, "completed")],
+            [(647, "completed"), (1194, "completed")],
         )
 
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Reconstruct Warcraft Logs encounter boundaries for custom TBC 2.5.3 logs.
 
-Default output preserves the complete source log. Use --purge to retain only
-encounter windows plus the log header/zone/map metadata.
+By default (--purge), retains only encounter windows plus the log
+header/zone/map metadata. Use --full to preserve the complete source log.
 
 This is an experimental parser for the observed custom-server format. It does
 not assume ENCOUNTER_START/ENCOUNTER_END exist in the source log.
@@ -15,14 +15,27 @@ import csv
 import io
 import json
 import re
-import sys
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
 TIMESTAMP_RE = re.compile(r"^(\d{1,2}/\d{1,2} \d{2}:\d{2}:\d{2}\.\d{3})\s{2,}(.*)$")
 CREATURE_GUID_RE = re.compile(r"^Creature-[^-]+-[^-]+-[^-]+-[^-]+-(\d+)-")
+PET_GUID_RE = re.compile(r"^Pet-[^-]+-[^-]+-[^-]+-[^-]+-(\d+)-[^-]+$")
+HOSTILE_OR_NEUTRAL_PREFIXES = (
+    "SPELL_DAMAGE",
+    "SPELL_MISSED",
+    "SPELL_PERIODIC_DAMAGE",
+    "SPELL_PERIODIC_MISSED",
+    "SWING_",
+    "RANGE_",
+)
+
+DEFAULT_LOG_DIR = Path(
+    r"D:\Crusader-Storm_WoW_Client_v2.5.3\Crusader-Storm_WoW_2.5.3\_classic_\Logs"
+)
+LOG_PATTERN = "WoWCombatLog-*.txt"
 
 # Events that can be used as the initial pull candidate. A candidate must be
 # followed by hard combat evidence within --confirm-window-seconds.
@@ -120,6 +133,51 @@ class EncounterResult:
         return int((self.end_timestamp - self.start_timestamp).total_seconds() * 1000)
 
 
+def get_latest_combat_log(
+    log_dir: Path = DEFAULT_LOG_DIR,
+    pattern: str = LOG_PATTERN,
+) -> Path:
+    """Return the most recent matching combat log file."""
+    if not log_dir.is_dir():
+        raise FileNotFoundError(f"Combat log directory not found: {log_dir}")
+
+    matches = [p for p in log_dir.glob(pattern) if p.is_file()]
+    if not matches:
+        raise FileNotFoundError(f"No files matching '{pattern}' in {log_dir}")
+
+    def sort_key(file_path: Path) -> tuple[float, str]:
+        return (file_path.stat().st_mtime, file_path.name)
+
+    return max(matches, key=sort_key)
+
+
+def build_output_path(
+    input_path: Path,
+    explicit_output: Optional[Path],
+    purge_enabled: bool,
+    normalize_names: bool,
+    pet_rewrites: int,
+) -> Path:
+    """Build output log path inside input_path.parent showing mode and applied steps."""
+    if explicit_output is not None:
+        if explicit_output.is_dir():
+            target_dir = explicit_output
+        else:
+            return explicit_output
+    else:
+        target_dir = input_path.parent
+
+    tags = [
+        "purged" if purge_enabled else "full",
+        "norm" if normalize_names else "nonorm",
+    ]
+    if pet_rewrites > 0:
+        tags.append("pets")
+
+    suffix_tag = "_" + "_".join(tags)
+    return target_dir / f"{input_path.stem}{suffix_tag}{input_path.suffix}"
+
+
 def parse_timestamp(text: str, current_day: Optional[datetime]) -> tuple[datetime, datetime]:
     # The log omits year. A stable synthetic year is sufficient for durations.
     parsed = datetime.strptime("2026/" + text, "%Y/%m/%d %H:%M:%S.%f")
@@ -148,6 +206,11 @@ def extract_npc_id(guid: str) -> Optional[int]:
     return None
 
 
+def extract_pet_entry_id(guid: str) -> Optional[str]:
+    match = PET_GUID_RE.match(guid)
+    return match.group(1) if match else None
+
+
 def normalize_player_names(fields: list[str]) -> tuple[list[str], list[dict[str, str]]]:
     """Remove the server's observed trailing '-' suffix from Player GUID names."""
     changed: list[dict[str, str]] = []
@@ -166,19 +229,24 @@ def normalize_player_names(fields: list[str]) -> tuple[list[str], list[dict[str,
 
 
 def pass_one_build_pet_registry(events: list[Event]) -> dict[str, dict[str, str]]:
-    """Map pets using summon, owner-specific effects, and stable pet GUID identities."""
+    """Map pets using summons, player-pet interactions, summon proximity, and pet templates."""
     pet_to_owner: dict[str, dict[str, str]] = {}
     pet_names: dict[str, set[str]] = {}
-    for event in events:
+    first_seen_idx: dict[str, int] = {}
+
+    for idx, event in enumerate(events):
         for guid, name in ((event.source_guid, event.source_name), (event.dest_guid, event.dest_name)):
             if guid.startswith("Pet-"):
-                pet_names.setdefault(guid, set()).add(name)
-        if event.event_type in {"SPELL_SUMMON", "GHOST_SUMMON"}:
-            if event.source_guid and event.dest_guid:
-                pet_to_owner[event.dest_guid] = {
+                first_seen_idx.setdefault(guid, idx)
+                if name and name != "Unknown":
+                    pet_names.setdefault(guid, set()).add(name)
+
+        if event.event_type in {"SPELL_SUMMON", "GHOST_SUMMON", "SPELL_CREATE"}:
+            if event.source_guid.startswith("Player-") and event.dest_guid.startswith("Pet-"):
+                pet_to_owner.setdefault(event.dest_guid, {
                     "guid": event.source_guid,
                     "name": event.source_name,
-                }
+                })
 
     owner_link_events = {
         ("SPELL_AURA_APPLIED", "19574", "Bestial Wrath"),
@@ -191,6 +259,8 @@ def pass_one_build_pet_registry(events: list[Event]) -> dict[str, dict[str, str]
         ("SPELL_ENERGIZE", "34953", "Go for the Throat"),
         ("SPELL_AURA_APPLIED", "19028", "Soul Link"),
         ("SPELL_AURA_APPLIED", "25228", "Soul Link"),
+        ("SPELL_SUMMON", "31687", "Summon Water Elemental"),
+        ("SPELL_SUMMON", "33831", "Force of Nature"),
     }
     pet_owner_events = {
         ("SPELL_ENERGIZE", "34650", "Mana Leech"),
@@ -216,18 +286,76 @@ def pass_one_build_pet_registry(events: list[Event]) -> dict[str, dict[str, str]
                 "name": event.dest_name,
             })
 
-    owners_by_pet_identity: dict[str, set[tuple[str, str]]] = {}
-    for pet_guid, owner in pet_to_owner.items():
-        if pet_guid.startswith("Pet-"):
-            identity = pet_guid.rsplit("-", 1)[0]
-            owners_by_pet_identity.setdefault(identity, set()).add((owner["guid"], owner["name"]))
-    for pet_guid in pet_names:
+    # Any non-damage Player -> Pet event (buffs, heals, auras, energizes) strongly points to owner.
+    for event in events:
+        if event.source_guid.startswith("Player-") and event.dest_guid.startswith("Pet-"):
+            etype = event.event_type or ""
+            if not etype.startswith(HOSTILE_OR_NEUTRAL_PREFIXES) and etype != "SPELL_CAST_FAILED":
+                pet_to_owner.setdefault(event.dest_guid, {
+                    "guid": event.source_guid,
+                    "name": event.source_name,
+                })
+
+    # Summon-like SPELL_CAST_SUCCESS / SPELL_SUMMON proximity before a Pet- GUID first appears.
+    summon_casts: list[tuple[int, Optional[datetime], str, str, str]] = []
+    for idx, event in enumerate(events):
+        if event.source_guid.startswith("Player-") and event.event_type in {"SPELL_SUMMON", "SPELL_CREATE", "SPELL_CAST_SUCCESS"}:
+            spell_name = event.fields[10].lower() if event.fields and len(event.fields) > 10 else ""
+            if event.event_type in {"SPELL_SUMMON", "SPELL_CREATE"} or any(
+                kw in spell_name for kw in ("summon", "elemental", "treant", "force of nature", "guardian", "totem", "pet")
+            ):
+                summon_casts.append((idx, event.timestamp, event.source_guid, event.source_name, spell_name))
+
+    for pet_guid, seen_idx in first_seen_idx.items():
         if pet_guid in pet_to_owner:
             continue
-        owners = owners_by_pet_identity.get(pet_guid.rsplit("-", 1)[0], set())
-        if len(owners) == 1:
-            owner_guid, owner_name = next(iter(owners))
+        pet_event = events[seen_idx]
+        known_pet_names = {n.lower() for n in pet_names.get(pet_guid, set())}
+        best_owner: Optional[dict[str, str]] = None
+        best_delta = 5.0
+
+        for cast_idx, cast_ts, owner_guid, owner_name, spell_name in reversed(summon_casts):
+            if cast_idx > seen_idx:
+                continue
+            if seen_idx - cast_idx > 250:
+                break
+            if pet_event.timestamp and cast_ts:
+                delta = (pet_event.timestamp - cast_ts).total_seconds()
+                if 0.0 <= delta <= best_delta:
+                    name_bonus = any(n and n in spell_name for n in known_pet_names)
+                    if name_bonus or best_owner is None:
+                        best_owner = {"guid": owner_guid, "name": owner_name}
+                        if name_bonus:
+                            best_delta = delta
+                            break
+
+        if best_owner is not None:
+            pet_to_owner[pet_guid] = best_owner
+
+    # Propagate across matching Pet template IDs (<entry_id>) and pet names.
+    owners_by_entry_id: dict[str, set[tuple[str, str]]] = {}
+    owners_by_pet_name: dict[str, set[tuple[str, str]]] = {}
+    for pet_guid, owner in pet_to_owner.items():
+        pair = (owner["guid"], owner["name"])
+        entry_id = extract_pet_entry_id(pet_guid)
+        if entry_id:
+            owners_by_entry_id.setdefault(entry_id, set()).add(pair)
+        for pname in pet_names.get(pet_guid, set()):
+            owners_by_pet_name.setdefault(pname, set()).add(pair)
+
+    for pet_guid in first_seen_idx:
+        if pet_guid in pet_to_owner:
+            continue
+        entry_id = extract_pet_entry_id(pet_guid)
+        if entry_id and len(owners_by_entry_id.get(entry_id, ())) == 1:
+            owner_guid, owner_name = next(iter(owners_by_entry_id[entry_id]))
             pet_to_owner[pet_guid] = {"guid": owner_guid, "name": owner_name}
+            continue
+        for pname in pet_names.get(pet_guid, set()):
+            if len(owners_by_pet_name.get(pname, ())) == 1:
+                owner_guid, owner_name = next(iter(owners_by_pet_name[pname]))
+                pet_to_owner[pet_guid] = {"guid": owner_guid, "name": owner_name}
+                break
 
     return pet_to_owner
 
@@ -714,20 +842,26 @@ def reconstruct_overhealing(
 
 
 def parse_log(
-    path: Path,
-    normalize_names: bool,
+    path: Optional[Path] = None,
+    normalize_names: bool = False,
     verbose_diagnostics: bool = False,
 ) -> tuple[list[Event], dict[str, Any]]:
+    log_path = path if path is not None else get_latest_combat_log()
     events: list[Event] = []
     diagnostics: dict[str, Any] = {
-        "input": str(path), "lines_total": 0, "timestamped_events": 0,
-        "malformed_lines": [], "unrecognized_event_types": {},
-        "name_changes": [], "zone_changes": [], "headers": [],
+        "input": str(log_path),
+        "lines_total": 0,
+        "timestamped_events": 0,
+        "malformed_lines": [],
+        "unrecognized_event_types": {},
+        "name_changes": [],
+        "zone_changes": [],
+        "headers": [],
     }
     current_day: Optional[datetime] = None
     known_types: set[str] = set()
 
-    with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+    with log_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
         for line_number, raw in enumerate(handle, 1):
             diagnostics["lines_total"] += 1
             line = raw.rstrip("\r\n")
@@ -745,8 +879,10 @@ def parse_log(
                 if not fields:
                     raise ValueError("empty CSV record")
             except Exception as exc:
-                event = Event(line_number, raw, timestamp_text=timestamp_text,
-                              malformed_reason=f"CSV/timestamp parse error: {exc}")
+                event = Event(
+                    line_number, raw, timestamp_text=timestamp_text,
+                    malformed_reason=f"CSV/timestamp parse error: {exc}",
+                )
                 events.append(event)
                 diagnostics["malformed_lines"].append({"line": line_number, "reason": event.malformed_reason})
                 continue
@@ -827,11 +963,14 @@ def parse_log(
     pet_names_by_guid: dict[str, set[str]] = {}
     for event in events:
         for guid, name in ((event.source_guid, event.source_name), (event.dest_guid, event.dest_name)):
-            if guid.startswith("Pet-"):
+            if guid.startswith("Pet-") and name and name != "Unknown":
                 pet_names_by_guid.setdefault(guid, set()).add(name)
+    all_pet_guids = {
+        g for e in events for g in (e.source_guid, e.dest_guid) if g.startswith("Pet-")
+    }
     diagnostics["unmapped_pet_guids"] = [
-        {"guid": guid, "names": sorted(pet_names_by_guid[guid])}
-        for guid in sorted(pet_names_by_guid.keys() - pet_to_owner.keys())
+        {"guid": guid, "names": sorted(pet_names_by_guid.get(guid, set()))}
+        for guid in sorted(all_pet_guids - pet_to_owner.keys())
     ]
     diagnostics["pet_event_rewrites"] = sum(rewrite_pet_events(event, combined_owner_map) for event in events)
     diagnostics["proc_attribution_rewrites"] = fix_misattributed_procs(events)
@@ -1190,9 +1329,21 @@ def serialize_encounter(encounter: EncounterResult, events: list[Event]) -> dict
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Reconstruct encounter boundaries in custom TBC 2.5.3 combat logs.")
-    parser.add_argument("input", type=Path, help="Source combat log")
-    parser.add_argument("-o", "--output", type=Path, help="Output log path")
-    parser.add_argument("--purge", action="store_true", help="Remove events outside detected encounter windows")
+    parser.add_argument("input", nargs="?", type=Path, default=None,
+                        help="Optional source combat log (defaults to latest log in DEFAULT_LOG_DIR)")
+    parser.add_argument("-o", "--output", type=Path, help="Output log path or target directory")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--purge",
+        action="store_true",
+        default=True,
+        help="Remove events outside detected encounter windows (default)",
+    )
+    mode_group.add_argument(
+        "--full",
+        action="store_true",
+        help="Keep all events instead of purging outside encounter windows",
+    )
     parser.add_argument("--definitions", type=Path, help="Optional JSON encounter definitions file")
     parser.add_argument("--difficulty", type=int, default=1, help="Difficulty value written to synthetic encounter events (default: 1)")
     parser.add_argument("--group-size", type=int, default=None,
@@ -1224,25 +1375,34 @@ def main() -> int:
         print(f"Wrote definitions: {args.write_default_definitions}")
         return 0
 
-    if not args.input.exists():
-        parser.error(f"Input file does not exist: {args.input}")
     if args.group_size is not None and args.group_size < 1:
         parser.error("--group-size must be at least 1")
+
+    if args.input is not None and not args.input.exists():
+        parser.error(f"Input file does not exist: {args.input}")
 
     player_max_hp: Optional[dict[str, int]] = None
     if args.player_max_hp is not None:
         player_max_hp = json.loads(args.player_max_hp.read_text(encoding="utf-8"))
 
-    output_path = args.output or args.input.with_name(
-        args.input.stem + ("_purged" if args.purge else "_processed") + args.input.suffix)
-    report_path = output_path.with_suffix(output_path.suffix + ".diagnostics.json")
-
+    purge_enabled = not args.full
+    normalize_enabled = not args.no_name_normalization
     definitions = load_definitions(args.definitions)
     events, diagnostics = parse_log(
-        args.input,
-        normalize_names=not args.no_name_normalization,
+        path=args.input,
+        normalize_names=normalize_enabled,
         verbose_diagnostics=args.verbose_diagnostics,
     )
+    input_path = Path(diagnostics["input"])
+
+    output_path = build_output_path(
+        input_path=input_path,
+        explicit_output=args.output,
+        purge_enabled=purge_enabled,
+        normalize_names=normalize_enabled,
+        pet_rewrites=diagnostics["pet_event_rewrites"],
+    )
+    report_path = output_path.with_suffix(output_path.suffix + ".diagnostics.json")
     zone_instances = get_zone_instances(events)
     zone_instance = get_zone_instance(diagnostics)
     encounters = detect_encounters(
@@ -1261,13 +1421,13 @@ def main() -> int:
             player_max_hp=player_max_hp,
         )
     output_lines, output_counts = build_output(
-        events, encounters, args.purge, args.pre_pull_seconds, args.post_pull_seconds,
+        events, encounters, purge_enabled, args.pre_pull_seconds, args.post_pull_seconds,
         args.difficulty, args.group_size)
 
     output_path.write_text("".join(output_lines), encoding="utf-8", newline="")
     diagnostics.update({
         "output": str(output_path), "diagnostics_report": str(report_path),
-        "purge_enabled": args.purge, "name_normalization_enabled": not args.no_name_normalization,
+        "purge_enabled": purge_enabled, "name_normalization_enabled": normalize_enabled,
         "overheal_reconstruction_enabled": not args.no_overheal_reconstruction,
         "zone_instance_id_used": zone_instance, "difficulty_written": args.difficulty,
         "zone_instance_ids_seen": sorted({x for x in zone_instances if x is not None}),
@@ -1291,13 +1451,14 @@ def main() -> int:
     })
     report_path.write_text(json.dumps(diagnostics, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
 
-    print(f"Input: {args.input}")
+    print(f"Input: {input_path}")
     print(f"Output: {output_path}")
-    print(f"Mode: {'PURGE' if args.purge else 'FULL LOG'}")
+    print(f"Mode: {'PURGE' if purge_enabled else 'FULL LOG'}")
+    print(f"Name normalization: {'ENABLED' if normalize_enabled else 'DISABLED'}")
     print(f"Parsed timestamped events: {diagnostics['timestamped_events']}")
     print(f"Malformed lines: {len(diagnostics['malformed_lines'])}")
     print(f"Player-name mappings: {len(diagnostics['name_changes'])} ({diagnostics['name_change_occurrences']} occurrences)")
-    print(f"Pet owner mappings: {len(diagnostics['pet_owner_mappings'])} | Totem owner mappings: {len(diagnostics['totem_owner_mappings'])}")
+    print(f"Pet owner mappings: {len(diagnostics['pet_owner_mappings'])} ({diagnostics['pet_event_rewrites']} events rewritten) | Totem owner mappings: {len(diagnostics['totem_owner_mappings'])}")
     print(f"Proc attribution rewrites: {diagnostics['proc_attribution_rewrites']}")
     if overheal_summary is not None:
         print(
