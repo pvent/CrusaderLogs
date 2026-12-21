@@ -11,6 +11,7 @@ not assume ENCOUNTER_START/ENCOUNTER_END exist in the source log.
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import io
 import json
@@ -841,6 +842,121 @@ def reconstruct_overhealing(
     }
 
 
+COMPANION_SAMPLE_RE = re.compile(
+    r'"(\d{1,2}/\d{1,2} \d{2}:\d{2}:\d{2}\.\d{3}),([^",]+),(\d+),(\d+),(-?\d+),(\d+),(\d+)"'
+)
+
+ACL_EVENT_BASE_INDEX: dict[str, tuple[int, str]] = {
+    "SWING_DAMAGE": (9, "dest"),
+    "ENVIRONMENTAL_DAMAGE": (9, "dest"),
+    "SPELL_DAMAGE": (12, "dest"),
+    "SPELL_PERIODIC_DAMAGE": (12, "dest"),
+    "RANGE_DAMAGE": (12, "dest"),
+    "DAMAGE_SHIELD": (12, "dest"),
+    "DAMAGE_SPLIT": (12, "dest"),
+    "SPELL_HEAL": (12, "dest"),
+    "SPELL_PERIODIC_HEAL": (12, "dest"),
+    "SPELL_ENERGIZE": (12, "dest"),
+    "SPELL_PERIODIC_ENERGIZE": (12, "dest"),
+    "SPELL_CAST_SUCCESS": (12, "source"),
+}
+
+
+def load_companion_snapshots(path: Path) -> dict[str, tuple[list[float], list[tuple[int, int, int, int, int]]]]:
+    """Load HP & Resource snapshots from CrusaderLogTracker.lua SavedVariables (or JSON).
+
+    Returns {guid: (sorted_epoch_seconds, [(hp, max_hp, power_type, power, max_power), ...])}.
+    """
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    raw_by_guid: dict[str, list[tuple[float, tuple[int, int, int, int, int]]]] = {}
+    current_day: Optional[datetime] = None
+
+    if path.suffix.lower() == ".json":
+        records = json.loads(text)
+        for rec in records:
+            ts, current_day = parse_timestamp(rec["timestamp"], current_day)
+            raw_by_guid.setdefault(rec["guid"], []).append((
+                ts.timestamp(),
+                (
+                    int(rec["hp"]), int(rec["max_hp"]),
+                    int(rec.get("power_type", -1)), int(rec.get("power", 0)), int(rec.get("max_power", 0)),
+                ),
+            ))
+    else:
+        for match in COMPANION_SAMPLE_RE.finditer(text):
+            ts_text, guid, hp, max_hp, ptype, power, max_power = match.groups()
+            ts, current_day = parse_timestamp(ts_text, current_day)
+            raw_by_guid.setdefault(guid, []).append((
+                ts.timestamp(),
+                (int(hp), int(max_hp), int(ptype), int(power), int(max_power)),
+            ))
+
+    indexed: dict[str, tuple[list[float], list[tuple[int, int, int, int, int]]]] = {}
+    for guid, items in raw_by_guid.items():
+        items.sort(key=lambda x: x[0])
+        indexed[guid] = ([x[0] for x in items], [x[1] for x in items])
+    return indexed
+
+
+def merge_companion_acl_data(
+    events: list[Event],
+    snapshots: dict[str, tuple[list[float], list[tuple[int, int, int, int, int]]]],
+    max_delta_seconds: float = 2.0,
+) -> dict[str, Any]:
+    """Populate ACL infoGUID, HP, and Resource fields from optional companion addon snapshots."""
+    events_enriched = 0
+    matched_guids: set[str] = set()
+    inferred_max_hp: dict[str, int] = {}
+
+    for guid, (_, values) in snapshots.items():
+        if values:
+            inferred_max_hp[guid] = max(v[1] for v in values)
+
+    for event in events:
+        if event.timestamp is None or event.fields is None or event.event_type not in ACL_EVENT_BASE_INDEX:
+            continue
+        acl_base, role = ACL_EVENT_BASE_INDEX[event.event_type]
+        if len(event.fields) <= acl_base + 9:
+            continue
+        target_guid = event.source_guid if role == "source" else event.dest_guid
+        if not target_guid or target_guid not in snapshots:
+            continue
+
+        times, values = snapshots[target_guid]
+        ev_ts = event.timestamp.timestamp()
+        pos = bisect.bisect_left(times, ev_ts)
+        best_idx: Optional[int] = None
+        best_delta = max_delta_seconds + 1.0
+        for cand in (pos - 1, pos):
+            if 0 <= cand < len(times):
+                delta = abs(times[cand] - ev_ts)
+                if delta <= max_delta_seconds and delta < best_delta:
+                    best_delta = delta
+                    best_idx = cand
+        if best_idx is None:
+            continue
+
+        hp, max_hp, ptype, power, max_power = values[best_idx]
+        replacements = {
+            acl_base: target_guid,
+            acl_base + 2: str(hp),
+            acl_base + 3: str(max_hp),
+            acl_base + 7: str(ptype),
+            acl_base + 8: str(power),
+            acl_base + 9: str(max_power),
+        }
+        if rewrite_event_fields(event, replacements):
+            events_enriched += 1
+            matched_guids.add(target_guid)
+
+    return {
+        "events_enriched": events_enriched,
+        "units_in_companion": len(snapshots),
+        "units_matched": len(matched_guids),
+        "inferred_max_hp": inferred_max_hp,
+    }
+
+
 def parse_log(
     path: Optional[Path] = None,
     normalize_names: bool = False,
@@ -1364,6 +1480,10 @@ def main() -> int:
                          help="Reset a unit's HP deficit after this many seconds without damage (default: 15; 0 to disable)")
     parser.add_argument("--player-max-hp", type=Path,
                          help="Optional JSON mapping Player GUID or name to max HP for writing ACL currentHP/maxHP")
+    parser.add_argument("--companion-data", type=Path, default=None,
+                         help="Optional CrusaderLogTracker.lua SavedVariables (or JSON) to populate ACL HP & Resource graphs")
+    parser.add_argument("--companion-max-delta-seconds", type=float, default=2.0,
+                         help="Max timestamp delta (seconds) when matching companion HP/Resource snapshots (default: 2.0)")
     parser.add_argument("--verbose-diagnostics", action="store_true",
                          help="Include full per-line number arrays in diagnostics.json")
     parser.add_argument("--write-default-definitions", type=Path,
@@ -1384,6 +1504,9 @@ def main() -> int:
     player_max_hp: Optional[dict[str, int]] = None
     if args.player_max_hp is not None:
         player_max_hp = json.loads(args.player_max_hp.read_text(encoding="utf-8"))
+
+    if args.companion_data is not None and not args.companion_data.exists():
+        parser.error(f"Companion data file does not exist: {args.companion_data}")
 
     purge_enabled = not args.full
     normalize_enabled = not args.no_name_normalization
@@ -1411,6 +1534,17 @@ def main() -> int:
         args.confirm_window_seconds,
         wipe_idle_seconds=args.wipe_idle_seconds,
     )
+    companion_summary: Optional[dict[str, Any]] = None
+    if args.companion_data is not None:
+        snapshots = load_companion_snapshots(args.companion_data)
+        companion_summary = merge_companion_acl_data(
+            events,
+            snapshots,
+            max_delta_seconds=args.companion_max_delta_seconds,
+        )
+        if player_max_hp is None:
+            player_max_hp = companion_summary["inferred_max_hp"]
+
     overheal_summary: Optional[dict[str, Any]] = None
     if not args.no_overheal_reconstruction:
         overheal_summary = reconstruct_overhealing(
@@ -1433,6 +1567,7 @@ def main() -> int:
         "zone_instance_ids_seen": sorted({x for x in zone_instances if x is not None}),
         "group_size_written": args.group_size if args.group_size is not None else "auto",
         "output_counts": output_counts,
+        "companion_acl": companion_summary,
         "overhealing": overheal_summary,
         "encounters": [serialize_encounter(encounter, events) for encounter in encounters],
         "encounter_counts": {
@@ -1460,6 +1595,11 @@ def main() -> int:
     print(f"Player-name mappings: {len(diagnostics['name_changes'])} ({diagnostics['name_change_occurrences']} occurrences)")
     print(f"Pet owner mappings: {len(diagnostics['pet_owner_mappings'])} ({diagnostics['pet_event_rewrites']} events rewritten) | Totem owner mappings: {len(diagnostics['totem_owner_mappings'])}")
     print(f"Proc attribution rewrites: {diagnostics['proc_attribution_rewrites']}")
+    if companion_summary is not None:
+        print(
+            f"Companion ACL enriched: {companion_summary['events_enriched']} events "
+            f"({companion_summary['units_matched']}/{companion_summary['units_in_companion']} units matched)"
+        )
     if overheal_summary is not None:
         print(
             f"Overhealing reconstructed: {overheal_summary['heals_rewritten']} heals rewritten | "

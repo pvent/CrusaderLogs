@@ -5,7 +5,9 @@ from pathlib import Path
 from clean_tbc_logs import (
     build_output,
     detect_encounters,
+    load_companion_snapshots,
     load_definitions,
+    merge_companion_acl_data,
     parse_log,
     reconstruct_overhealing,
 )
@@ -224,6 +226,47 @@ class WipeAndTotemTests(unittest.TestCase):
         self.assertEqual(counts["synthetic_encounter_ends"], 2)
         self.assertTrue(any('ENCOUNTER_END,1194,"Zul\'jin",1,10,0,' in line for line in out_lines))
         self.assertTrue(any('ENCOUNTER_END,1194,"Zul\'jin",1,10,1,' in line for line in out_lines))
+
+
+class CompanionAclMergeTests(unittest.TestCase):
+    def test_companion_lua_savedvariables_populates_acl_hp_and_resources(self):
+        combat_log = """\
+11/20 19:29:00.200  SPELL_CAST_SUCCESS,Player-1-00000002,"Healer-",0x514,0x0,Player-1-00000001,"Tank-",0x514,0x0,25420,"Lesser Healing Wave",0x8,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0
+11/20 19:29:00.300  SPELL_HEAL,Player-1-00000002,"Healer-",0x514,0x0,Player-1-00000001,"Tank-",0x514,0x0,25420,"Lesser Healing Wave",0x8,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0,1500,1500,0,0,nil
+"""
+        saved_vars = """\
+CrusaderLogTrackerDB = {
+    ["interval"] = 0.5,
+    ["samples"] = {
+        "11/20 19:29:00.000,Player-1-00000002,8200,8200,0,6400,10500",
+        "11/20 19:29:00.000,Player-1-00000001,12100,15000,1,45,100",
+    },
+}
+"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            log_path = Path(temp_dir) / "tbc.log"
+            lua_path = Path(temp_dir) / "CrusaderLogTracker.lua"
+            log_path.write_text(combat_log, encoding="utf-8")
+            lua_path.write_text(saved_vars, encoding="utf-8")
+            events, _ = parse_log(log_path, normalize_names=True)
+            snapshots = load_companion_snapshots(lua_path)
+
+        summary = merge_companion_acl_data(events, snapshots, max_delta_seconds=2.0)
+        self.assertEqual(summary["events_enriched"], 2)
+        # SPELL_CAST_SUCCESS gets caster's (Healer) HP and Mana (resourceType=0)
+        self.assertEqual(events[0].fields[12], "Player-1-00000002")
+        self.assertEqual(events[0].fields[14], "8200")
+        self.assertEqual(events[0].fields[15], "8200")
+        self.assertEqual(events[0].fields[19], "0")
+        self.assertEqual(events[0].fields[20], "6400")
+        self.assertEqual(events[0].fields[21], "10500")
+        # SPELL_HEAL gets target's (Tank) HP and Rage (resourceType=1)
+        self.assertEqual(events[1].fields[12], "Player-1-00000001")
+        self.assertEqual(events[1].fields[14], "12100")
+        self.assertEqual(events[1].fields[15], "15000")
+        self.assertEqual(events[1].fields[19], "1")
+        self.assertEqual(events[1].fields[20], "45")
+        self.assertEqual(events[1].fields[21], "100")
 
 
 if __name__ == "__main__":

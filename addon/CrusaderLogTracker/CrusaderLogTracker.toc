@@ -1,0 +1,8 @@
+## Interface: 20503
+## Title: CrusaderLogTracker
+## Notes: Lightweight HP and Resource (Mana/Rage/Energy) snapshot logger for CrusaderLogs Warcraft Logs post-processing.
+## Author: pvent
+## Version: 1.0.0
+## SavedVariables: CrusaderLogTrackerDB
+
+CrusaderLogTracker.lua
