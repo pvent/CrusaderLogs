@@ -82,7 +82,7 @@
     },
     {
       "name": "High King Maulgar",
-      "encounter_id": 649,
+      "encounter_id": 646,
       "instance_id": 565,
       "members": [
         "High King Maulgar", "Krosh Firehand", "Olm the Summoner",
@@ -91,7 +91,7 @@
     },
     {
       "name": "Gruul the Dragonkiller",
-      "encounter_id": 650,
+      "encounter_id": 647,
       "instance_id": 565,
       "members": ["Gruul the Dragonkiller"]
     },
@@ -108,25 +108,25 @@
     },
     {
       "name": "Hydross the Unstable",
-      "encounter_id": 624,
+      "encounter_id": 623,
       "instance_id": 548,
       "members": ["Hydross the Unstable"]
     },
     {
       "name": "The Lurker Below",
-      "encounter_id": 625,
+      "encounter_id": 624,
       "instance_id": 548,
       "members": ["The Lurker Below"]
     },
     {
       "name": "Leotheras the Blind",
-      "encounter_id": 626,
+      "encounter_id": 625,
       "instance_id": 548,
       "members": ["Leotheras the Blind"]
     },
     {
       "name": "Fathom-Lord Karathress",
-      "encounter_id": 627,
+      "encounter_id": 626,
       "instance_id": 548,
       "members": [
         "Fathom-Lord Karathress", "Fathom-Guard Tidalvess",
@@ -135,19 +135,19 @@
     },
     {
       "name": "Morogrim Tidewalker",
-      "encounter_id": 628,
+      "encounter_id": 627,
       "instance_id": 548,
       "members": ["Morogrim Tidewalker"]
     },
     {
       "name": "Lady Vashj",
-      "encounter_id": 629,
+      "encounter_id": 628,
       "instance_id": 548,
       "members": ["Lady Vashj"]
     },
     {
       "name": "Al'ar",
-      "encounter_id": 725,
+      "encounter_id": 730,
       "instance_id": 550,
       "members": ["Al'ar"]
     },
