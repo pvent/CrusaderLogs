@@ -232,7 +232,11 @@ def pass_one_build_pet_registry(events: list[Event]) -> dict[str, dict[str, str]
     return pet_to_owner
 
 
-def replace_csv_fields(payload: str, replacements: dict[int, str]) -> str:
+def replace_csv_fields(
+    payload: str,
+    replacements: dict[int, str],
+    quoted_fields: Optional[set[int]] = None,
+) -> str:
     """Replace selected CSV fields while leaving all other source text intact."""
     spans: list[tuple[int, int]] = []
     field_start = 0
@@ -251,41 +255,469 @@ def replace_csv_fields(payload: str, replacements: dict[int, str]) -> str:
         index += 1
     spans.append((field_start, len(payload)))
 
+    quoted = quoted_fields or set()
     updated = payload
     for field_index, value in sorted(replacements.items(), reverse=True):
         if field_index >= len(spans):
             continue
         start, end = spans[field_index]
-        updated = updated[:start] + csv_payload([value]) + updated[end:]
+        formatted = json.dumps(value, ensure_ascii=False) if field_index in quoted else csv_payload([value])
+        updated = updated[:start] + formatted + updated[end:]
     return updated
 
 
-def rewrite_pet_events(event: Event, pet_to_owner: dict[str, dict[str, str]]) -> bool:
-    """Replace a pet event's source identity with its registered owner's."""
-    owner = pet_to_owner.get(event.source_guid)
-    if owner is None or event.fields is None or len(event.fields) <= 2:
+def rewrite_event_fields(
+    event: Event,
+    replacements: dict[int, str],
+    quoted_fields: Optional[set[int]] = None,
+) -> bool:
+    """Rewrite specific CSV field indices on an Event and keep normalized_line in sync."""
+    if event.fields is None:
         return False
-
     line = event.output_line
     line_body = line.rstrip("\r\n")
     line_ending = line[len(line_body):]
     match = TIMESTAMP_RE.match(line_body)
     fields = parse_csv_payload(match.group(2)) if match is not None else list(event.fields)
-    if len(fields) <= 2:
+    if any(idx >= len(fields) for idx in replacements):
         return False
-    fields[1] = owner["guid"]
-    fields[2] = owner["name"]
+    for idx, value in replacements.items():
+        fields[idx] = value
     event.fields = fields
-    event.source_guid = owner["guid"]
-    event.source_name = owner["name"]
-
+    if 1 in replacements:
+        event.source_guid = replacements[1]
+    if 2 in replacements:
+        event.source_name = replacements[2]
+    if 5 in replacements:
+        event.dest_guid = replacements[5]
+    if 6 in replacements:
+        event.dest_name = replacements[6]
     if match is not None:
-        payload = replace_csv_fields(match.group(2), {1: owner["guid"], 2: owner["name"]})
+        payload = replace_csv_fields(match.group(2), replacements, quoted_fields=quoted_fields)
         event.normalized_line = line_body[:match.start(2)] + payload + line_ending
     return True
 
 
-def parse_log(path: Path, normalize_names: bool) -> tuple[list[Event], dict[str, Any]]:
+def rewrite_pet_events(event: Event, pet_to_owner: dict[str, dict[str, str]]) -> bool:
+    """Replace a pet/totem event's source identity with its registered owner's."""
+    owner = pet_to_owner.get(event.source_guid)
+    if owner is None or event.fields is None or len(event.fields) <= 2:
+        return False
+    return rewrite_event_fields(
+        event,
+        {1: owner["guid"], 2: owner["name"]},
+        quoted_fields={2},
+    )
+
+
+def pass_one_build_totem_registry(
+    events: list[Event],
+    window_seconds: float = 2.0,
+) -> dict[str, dict[str, str]]:
+    """Map Shaman totems (Creature- GUIDs) to the Player- who cast the matching totem spell."""
+    recent_casts: list[tuple[datetime, str, str, str]] = []
+    totem_to_owner: dict[str, dict[str, str]] = {}
+    for event in events:
+        if event.timestamp is None or event.fields is None:
+            continue
+        if (
+            event.event_type == "SPELL_CAST_SUCCESS"
+            and event.source_guid.startswith("Player-")
+            and len(event.fields) > 10
+            and "Totem" in event.fields[10]
+        ):
+            recent_casts.append((event.timestamp, event.fields[10], event.source_guid, event.source_name))
+        elif (
+            event.source_guid.startswith("Creature-")
+            and "Totem" in event.source_name
+            and event.source_guid not in totem_to_owner
+        ):
+            # Match against the most recent cast of a totem with matching prefix within window_seconds.
+            totem_base = re.sub(r"\s+[IVX]+$", "", event.source_name).strip()
+            for cast_time, spell_name, player_guid, player_name in reversed(recent_casts):
+                delta = (event.timestamp - cast_time).total_seconds()
+                if delta > window_seconds:
+                    break
+                if delta >= 0 and (spell_name == event.source_name or spell_name.startswith(totem_base)):
+                    totem_to_owner[event.source_guid] = {"guid": player_guid, "name": player_name}
+                    break
+    return totem_to_owner
+
+
+# Signature spells used to infer each player's TBC class and spec from combat logs.
+CLASS_SIGNATURE_SPELLS: dict[str, dict[str, set[str]]] = {
+    "Druid": {
+        "Restoration": {"Lifebloom", "Tree of Life", "Swiftmend", "Wild Growth", "Regrowth", "Rejuvenation"},
+        "Feral": {"Mangle (Bear)", "Mangle (Cat)", "Lacerate", "Swipe", "Shred", "Maul", "Ferocious Bite"},
+        "Balance": {"Moonkin Form", "Starfire", "Wrath", "Insect Swarm", "Force of Nature"},
+    },
+    "Priest": {
+        "Shadow": {"Vampiric Embrace", "Vampiric Touch", "Mind Flay", "Shadowform", "Mind Blast"},
+        "Holy": {"Circle of Healing", "Prayer of Healing", "Greater Heal", "Renew", "Holy Nova"},
+        "Discipline": {"Power Infusion", "Pain Suppression", "Power Word: Shield"},
+    },
+    "Paladin": {
+        "Protection": {"Holy Shield", "Avenger's Shield", "Redoubt"},
+        "Holy": {"Holy Shock", "Divine Illumination", "Holy Light", "Flash of Light"},
+        "Retribution": {"Crusader Strike", "Seal of Command", "Sanctity Aura"},
+    },
+    "Warrior": {
+        "Arms": {"Mortal Strike", "Sweeping Strikes"},
+        "Fury": {"Bloodthirst", "Rampage", "Whirlwind"},
+        "Protection": {"Shield Slam", "Devastate", "Revenge", "Last Stand"},
+    },
+    "Rogue": {
+        "Combat": {"Blade Flurry", "Adrenaline Rush", "Sinister Strike"},
+        "Assassination": {"Mutilate", "Cold Blood"},
+        "Subtlety": {"Hemorrhage", "Shadowstep", "Preparation"},
+    },
+    "Hunter": {
+        "Beast Mastery": {"Bestial Wrath", "Intimidation", "Kill Command"},
+        "Marksmanship": {"Aimed Shot", "Silencing Shot", "Trueshot Aura"},
+        "Survival": {"Scatter Shot", "Wyvern Sting", "Readiness"},
+    },
+    "Warlock": {
+        "Destruction": {"Conflagrate", "Shadowfury", "Incinerate", "Shadowburn"},
+        "Affliction": {"Unstable Affliction", "Dark Pact", "Seed of Corruption", "Curse of Agony"},
+        "Demonology": {"Felguard", "Soul Link", "Demonic Sacrifice"},
+    },
+    "Shaman": {
+        "Elemental": {"Elemental Mastery", "Totem of Wrath", "Lightning Bolt", "Chain Lightning"},
+        "Enhancement": {"Stormstrike", "Shamanistic Rage", "Windfury Attack"},
+        "Restoration": {"Chain Heal", "Earth Shield", "Lesser Healing Wave", "Healing Wave"},
+    },
+    "Mage": {
+        "Fire": {"Pyroblast", "Dragon's Breath", "Blast Wave", "Fireball", "Scorch"},
+        "Frost": {"Water Elemental", "Ice Barrier", "Frostbolt", "Ice Lance"},
+        "Arcane": {"Arcane Power", "Presence of Mind", "Arcane Blast", "Arcane Missiles"},
+    },
+}
+
+FERAL_INDICATORS = {"Mangle (Bear)", "Mangle (Cat)", "Lacerate", "Swipe", "Shred", "Maul"}
+
+
+def fix_misattributed_procs(events: list[Event]) -> dict[str, int]:
+    """Re-attribute cross-class proc heals that the custom server logs with the wrong source.
+
+    Fixes:
+    - Lifebloom bloom (33778): server logs source = healed target instead of the Resto Druid.
+    - Improved Leader of the Pack (34299): server logs source = player who crit instead of the Feral Druid.
+    """
+    lifebloom_caster_by_target: dict[str, dict[str, str]] = {}
+    feral_druids: dict[str, str] = {}
+    for event in events:
+        if event.fields is None or len(event.fields) <= 10:
+            continue
+        if event.source_guid.startswith("Player-") and event.fields[10] in FERAL_INDICATORS:
+            feral_druids[event.source_guid] = event.source_name
+
+    unique_feral = next(iter(feral_druids.items())) if len(feral_druids) == 1 else None
+    counts = {"lifebloom_bloom_rewrites": 0, "ilop_rewrites": 0}
+
+    for event in events:
+        if event.fields is None or len(event.fields) <= 10:
+            continue
+        spell_id = event.fields[9]
+        if (
+            spell_id == "33763"
+            and event.source_guid.startswith("Player-")
+            and event.dest_guid
+            and event.event_type in {"SPELL_AURA_APPLIED", "SPELL_AURA_APPLIED_DOSE", "SPELL_AURA_REFRESH", "SPELL_PERIODIC_HEAL"}
+        ):
+            lifebloom_caster_by_target[event.dest_guid] = {
+                "guid": event.source_guid,
+                "name": event.source_name,
+            }
+        elif spell_id == "33778" and event.event_type == "SPELL_HEAL":
+            caster = lifebloom_caster_by_target.get(event.dest_guid)
+            if caster is not None and event.source_guid != caster["guid"]:
+                if rewrite_event_fields(event, {1: caster["guid"], 2: caster["name"]}, quoted_fields={2}):
+                    counts["lifebloom_bloom_rewrites"] += 1
+        elif (
+            spell_id == "34299"
+            and event.event_type in {"SPELL_HEAL", "SPELL_PERIODIC_HEAL"}
+            and unique_feral is not None
+            and event.source_guid != unique_feral[0]
+        ):
+            if rewrite_event_fields(event, {1: unique_feral[0], 2: unique_feral[1]}, quoted_fields={2}):
+                counts["ilop_rewrites"] += 1
+
+    return counts
+
+
+def infer_player_classes(events: list[Event]) -> dict[str, dict[str, Any]]:
+    """Infer each player's TBC class and spec from outgoing spells and flag cross-class anomalies."""
+    spell_counts: dict[str, dict[str, int]] = {}
+    player_names: dict[str, str] = {}
+    for event in events:
+        if (
+            event.source_guid.startswith("Player-")
+            and event.fields is not None
+            and len(event.fields) > 10
+            and event.event_type in {"SPELL_CAST_SUCCESS", "SPELL_DAMAGE", "SPELL_HEAL", "SPELL_PERIODIC_HEAL"}
+        ):
+            player_names[event.source_guid] = event.source_name
+            bucket = spell_counts.setdefault(event.source_guid, {})
+            spell_name = event.fields[10]
+            bucket[spell_name] = bucket.get(spell_name, 0) + 1
+
+    results: dict[str, dict[str, Any]] = {}
+    for guid, counts in sorted(spell_counts.items()):
+        class_scores: dict[str, int] = {}
+        spec_scores: dict[str, dict[str, int]] = {}
+        for cls_name, specs in CLASS_SIGNATURE_SPELLS.items():
+            cls_total = 0
+            for spec_name, sig_spells in specs.items():
+                score = sum(counts.get(s, 0) for s in sig_spells)
+                if score > 0:
+                    spec_scores.setdefault(cls_name, {})[spec_name] = score
+                    cls_total += score
+            if cls_total > 0:
+                class_scores[cls_name] = cls_total
+
+        if not class_scores:
+            results[guid] = {
+                "name": player_names.get(guid, ""),
+                "class": "Unknown",
+                "spec": "Unknown",
+                "cross_class_anomalies": {},
+            }
+            continue
+
+        best_class = max(class_scores, key=lambda c: class_scores[c])
+        best_spec = max(spec_scores[best_class], key=lambda s: spec_scores[best_class][s])
+        anomalies = {c: sc for c, sc in class_scores.items() if c != best_class}
+        results[guid] = {
+            "name": player_names.get(guid, ""),
+            "class": best_class,
+            "spec": best_spec,
+            "cross_class_anomalies": anomalies,
+        }
+    return results
+
+
+DAMAGE_AMOUNT_FIELD_INDEX: dict[str, int] = {
+    "SWING_DAMAGE": 25,
+    "ENVIRONMENTAL_DAMAGE": 26,
+    "SPELL_DAMAGE": 28,
+    "SPELL_PERIODIC_DAMAGE": 28,
+    "RANGE_DAMAGE": 28,
+    "DAMAGE_SHIELD": 28,
+    "DAMAGE_SPLIT": 28,
+}
+
+
+def reconstruct_overhealing(
+    events: list[Event],
+    encounters: list[EncounterResult],
+    use_self_damage_heuristics: bool = True,
+    out_of_combat_reset_seconds: float = 15.0,
+    player_max_hp: Optional[dict[str, int]] = None,
+) -> dict[str, Any]:
+    """Track per-unit HP deficit (missing_hp) and populate overhealing (field 30) on heals.
+
+    If player_max_hp is provided (mapping GUID or player name -> max HP), also writes
+    ACL currentHP (field 14) and maxHP (field 15) on heal/damage events for those units.
+    """
+    encounter_start_indices = {enc.start_index for enc in encounters}
+    # Pre-index unit deaths by timestamp window to detect Shadow Word: Death kills.
+    death_times_by_guid: dict[str, list[datetime]] = {}
+    for event in events:
+        if event.event_type == "UNIT_DIED" and event.timestamp is not None and event.dest_guid:
+            death_times_by_guid.setdefault(event.dest_guid, []).append(event.timestamp)
+
+    deficit: dict[str, int] = {}
+    last_damage_time: dict[str, datetime] = {}
+    unit_stats: dict[str, dict[str, Any]] = {}
+    healer_stats: dict[str, dict[str, int]] = {}
+    rewritten_heals = 0
+    preserved_heals = 0
+    max_hp_map = player_max_hp or {}
+
+    def _get_unit(guid: str, name: str) -> dict[str, Any]:
+        item = unit_stats.setdefault(guid, {
+            "name": name,
+            "damage_taken": 0,
+            "raw_healing_received": 0,
+            "effective_healing_received": 0,
+            "overhealing_received": 0,
+            "max_deficit_seen": 0,
+            "death_deficit_estimates": [],
+        })
+        if name and not item["name"]:
+            item["name"] = name
+        return item
+
+    def _resolve_max_hp(guid: str, name: str) -> Optional[int]:
+        if guid in max_hp_map:
+            return int(max_hp_map[guid])
+        if name in max_hp_map:
+            return int(max_hp_map[name])
+        return None
+
+    for idx, event in enumerate(events):
+        if event.event_type in {"ZONE_CHANGE", "MAP_CHANGE"} or idx in encounter_start_indices:
+            deficit.clear()
+            last_damage_time.clear()
+
+        if event.fields is None or event.timestamp is None:
+            continue
+
+        et = event.event_type
+        dst = event.dest_guid
+        src = event.source_guid
+
+        if et in DAMAGE_AMOUNT_FIELD_INDEX:
+            amt_idx = DAMAGE_AMOUNT_FIELD_INDEX[et]
+            if len(event.fields) > amt_idx:
+                try:
+                    amt = int(event.fields[amt_idx])
+                except ValueError:
+                    amt = 0
+                if amt > 0 and (dst.startswith("Player-") or dst.startswith("Pet-")):
+                    prev_dmg = last_damage_time.get(dst)
+                    if (
+                        out_of_combat_reset_seconds > 0
+                        and prev_dmg is not None
+                        and (event.timestamp - prev_dmg).total_seconds() >= out_of_combat_reset_seconds
+                    ):
+                        deficit[dst] = 0
+                    deficit[dst] = deficit.get(dst, 0) + amt
+                    last_damage_time[dst] = event.timestamp
+                    u = _get_unit(dst, event.dest_name)
+                    u["damage_taken"] += amt
+                    if deficit[dst] > u["max_deficit_seen"]:
+                        u["max_deficit_seen"] = deficit[dst]
+
+                    max_hp = _resolve_max_hp(dst, event.dest_name)
+                    if max_hp is not None and len(event.fields) > 15 and event.fields[15] == "0":
+                        cur_hp = max(0, max_hp - deficit[dst])
+                        rewrite_event_fields(event, {14: str(cur_hp), 15: str(max_hp)})
+
+                # Shadow Word: Death (32996) backlash heuristic when server omits self-damage.
+                if (
+                    use_self_damage_heuristics
+                    and et == "SPELL_DAMAGE"
+                    and len(event.fields) > 10
+                    and event.fields[9] == "32996"
+                    and src.startswith("Player-")
+                    and amt > 0
+                ):
+                    target_died = any(
+                        0.0 <= (dt - event.timestamp).total_seconds() <= 0.25
+                        for dt in death_times_by_guid.get(dst, ())
+                    )
+                    if not target_died:
+                        deficit[src] = deficit.get(src, 0) + amt
+                        last_damage_time[src] = event.timestamp
+                        u = _get_unit(src, event.source_name)
+                        u["damage_taken"] += amt
+                        if deficit[src] > u["max_deficit_seen"]:
+                            u["max_deficit_seen"] = deficit[src]
+
+        elif use_self_damage_heuristics and et == "SPELL_ENERGIZE" and len(event.fields) > 28 and dst.startswith("Player-"):
+            spell_id = event.fields[9]
+            if spell_id == "31818":  # Life Tap
+                try:
+                    hp_cost = int(round(float(event.fields[28]) / 1.2))
+                except ValueError:
+                    hp_cost = 0
+                if hp_cost > 0:
+                    deficit[dst] = deficit.get(dst, 0) + hp_cost
+                    last_damage_time[dst] = event.timestamp
+                    u = _get_unit(dst, event.dest_name)
+                    u["damage_taken"] += hp_cost
+                    if deficit[dst] > u["max_deficit_seen"]:
+                        u["max_deficit_seen"] = deficit[dst]
+            elif spell_id == "2687":  # Bloodrage
+                hp_cost = 270
+                deficit[dst] = deficit.get(dst, 0) + hp_cost
+                last_damage_time[dst] = event.timestamp
+                u = _get_unit(dst, event.dest_name)
+                u["damage_taken"] += hp_cost
+                if deficit[dst] > u["max_deficit_seen"]:
+                    u["max_deficit_seen"] = deficit[dst]
+
+        elif et == "UNIT_DIED":
+            if dst in deficit:
+                if deficit[dst] > 0:
+                    _get_unit(dst, event.dest_name)["death_deficit_estimates"].append(deficit[dst])
+                deficit[dst] = 0
+                last_damage_time.pop(dst, None)
+
+        elif et in {"SPELL_HEAL", "SPELL_PERIODIC_HEAL"} and len(event.fields) > 30:
+            if not (dst.startswith("Player-") or dst.startswith("Pet-")):
+                continue
+            try:
+                amt = int(event.fields[28])
+                existing_oh = int(event.fields[30])
+            except ValueError:
+                continue
+
+            prev_dmg = last_damage_time.get(dst)
+            if (
+                out_of_combat_reset_seconds > 0
+                and prev_dmg is not None
+                and (event.timestamp - prev_dmg).total_seconds() >= out_of_combat_reset_seconds
+            ):
+                deficit[dst] = 0
+
+            if existing_oh > 0:
+                overheal = existing_oh
+                effective = max(0, amt - overheal)
+                deficit[dst] = max(0, deficit.get(dst, 0) - effective)
+                preserved_heals += 1
+            else:
+                cur_deficit = deficit.get(dst, 0)
+                effective = min(amt, cur_deficit)
+                overheal = amt - effective
+                deficit[dst] = cur_deficit - effective
+                replacements: dict[int, str] = {30: str(overheal)}
+                max_hp = _resolve_max_hp(dst, event.dest_name)
+                if max_hp is not None and len(event.fields) > 15 and event.fields[15] == "0":
+                    replacements[14] = str(max(0, max_hp - deficit[dst]))
+                    replacements[15] = str(max_hp)
+                if rewrite_event_fields(event, replacements):
+                    rewritten_heals += 1
+
+            u = _get_unit(dst, event.dest_name)
+            u["raw_healing_received"] += amt
+            u["effective_healing_received"] += effective
+            u["overhealing_received"] += overheal
+
+            h = healer_stats.setdefault(event.source_name or src, {
+                "raw_healing": 0, "effective_healing": 0, "overhealing": 0,
+            })
+            h["raw_healing"] += amt
+            h["effective_healing"] += effective
+            h["overhealing"] += overheal
+
+    total_raw = sum(h["raw_healing"] for h in healer_stats.values())
+    total_eff = sum(h["effective_healing"] for h in healer_stats.values())
+    total_oh = sum(h["overhealing"] for h in healer_stats.values())
+    for h in healer_stats.values():
+        h["overheal_pct"] = round(100.0 * h["overhealing"] / h["raw_healing"], 2) if h["raw_healing"] else 0.0
+
+    return {
+        "heals_rewritten": rewritten_heals,
+        "heals_preserved": preserved_heals,
+        "total_raw_healing": total_raw,
+        "total_effective_healing": total_eff,
+        "total_overhealing": total_oh,
+        "overall_overheal_pct": round(100.0 * total_oh / total_raw, 2) if total_raw else 0.0,
+        "healers": dict(sorted(healer_stats.items(), key=lambda kv: -kv[1]["raw_healing"])),
+        "player_hp_tracking": {
+            guid: data for guid, data in sorted(unit_stats.items(), key=lambda kv: kv[1]["name"])
+            if guid.startswith("Player-")
+        },
+    }
+
+
+def parse_log(
+    path: Path,
+    normalize_names: bool,
+    verbose_diagnostics: bool = False,
+) -> tuple[list[Event], dict[str, Any]]:
     events: list[Event] = []
     diagnostics: dict[str, Any] = {
         "input": str(path), "lines_total": 0, "timestamped_events": 0,
@@ -364,25 +796,34 @@ def parse_log(path: Path, normalize_names: bool) -> tuple[list[Event], dict[str,
                 except ValueError:
                     diagnostics["zone_changes"].append({"line": line_number, "instance_id": None, "zone_name": fields[2]})
 
-    # Collapse repetitive per-line name edits into one mapping per player while
-    # retaining every affected source line for auditability.
+    # Collapse repetitive per-line name edits into one mapping per player.
     grouped_changes: dict[tuple[str, str, str], dict[str, Any]] = {}
     for change in diagnostics["name_changes"]:
         key = (change["guid"], change["before"], change["after"])
         item = grouped_changes.setdefault(key, {
             "guid": change["guid"], "before": change["before"], "after": change["after"],
-            "occurrence_count": 0, "line_numbers": [], "roles": set(),
+            "occurrence_count": 0, "first_line": change["line"], "last_line": change["line"],
+            "line_numbers": [], "roles": set(),
         })
         item["occurrence_count"] += 1
-        item["line_numbers"].append(change["line"])
+        item["last_line"] = change["line"]
+        if verbose_diagnostics:
+            item["line_numbers"].append(change["line"])
         item["roles"].add(change["role"])
     diagnostics["name_changes"] = [
-        {**item, "roles": sorted(item["roles"])}
+        (
+            {**item, "roles": sorted(item["roles"])}
+            if verbose_diagnostics
+            else {k: v for k, v in {**item, "roles": sorted(item["roles"])}.items() if k != "line_numbers"}
+        )
         for item in grouped_changes.values()
     ]
     diagnostics["name_change_occurrences"] = sum(x["occurrence_count"] for x in diagnostics["name_changes"])
     pet_to_owner = pass_one_build_pet_registry(events)
+    totem_to_owner = pass_one_build_totem_registry(events)
+    combined_owner_map = {**totem_to_owner, **pet_to_owner}
     diagnostics["pet_owner_mappings"] = pet_to_owner
+    diagnostics["totem_owner_mappings"] = totem_to_owner
     pet_names_by_guid: dict[str, set[str]] = {}
     for event in events:
         for guid, name in ((event.source_guid, event.source_name), (event.dest_guid, event.dest_name)):
@@ -392,7 +833,9 @@ def parse_log(path: Path, normalize_names: bool) -> tuple[list[Event], dict[str,
         {"guid": guid, "names": sorted(pet_names_by_guid[guid])}
         for guid in sorted(pet_names_by_guid.keys() - pet_to_owner.keys())
     ]
-    diagnostics["pet_event_rewrites"] = sum(rewrite_pet_events(event, pet_to_owner) for event in events)
+    diagnostics["pet_event_rewrites"] = sum(rewrite_pet_events(event, combined_owner_map) for event in events)
+    diagnostics["proc_attribution_rewrites"] = fix_misattributed_procs(events)
+    diagnostics["inferred_player_classes"] = infer_player_classes(events)
     diagnostics["event_types_seen"] = len(known_types)
     return events, diagnostics
 
@@ -437,7 +880,12 @@ def event_is_hard_combat(event: Event, member_by_key: list[Any]) -> bool:
     return bool(event.event_type in HARD_COMBAT_EVENTS and any(event_member_matches(event, m) for m in member_by_key))
 
 
-def find_start(events: list[Event], definition: dict[str, Any], confirm_window: float) -> Optional[int]:
+def find_start(
+    events: list[Event],
+    definition: dict[str, Any],
+    confirm_window: float,
+    start_from: int = 0,
+) -> Optional[int]:
     members = definition["members"]
     start_targets = definition.get("start_targets", [])
     start_ids = {int(x) for x in start_targets if isinstance(x, int)}
@@ -449,11 +897,11 @@ def find_start(events: list[Event], definition: dict[str, Any], confirm_window: 
             name = member_name(member)
             if name:
                 start_names.add(name)
-    instance_id = int(definition["instance_id"])
 
     candidates: list[int] = []
     hard_indices: list[int] = []
-    for idx, event in enumerate(events):
+    for idx in range(start_from, len(events)):
+        event = events[idx]
         if event.timestamp is None or event.event_type is None:
             continue
         source_id = extract_npc_id(event.source_guid)
@@ -469,15 +917,20 @@ def find_start(events: list[Event], definition: dict[str, Any], confirm_window: 
 
     # A pre-pull mark/debuff can mention a boss long before combat. Require a
     # real damage/miss/swing event involving an encounter member soon afterwards.
+    hard_pos = 0
     for candidate_idx in candidates:
         candidate_time = events[candidate_idx].timestamp
         assert candidate_time is not None
-        for hard_idx in hard_indices:
-            hard_time = events[hard_idx].timestamp
-            if hard_time is None:
-                continue
-            delta = (hard_time - candidate_time).total_seconds()
-            if 0 <= delta <= confirm_window:
+        while hard_pos < len(hard_indices):
+            hard_time = events[hard_indices[hard_pos]].timestamp
+            if hard_time is None or hard_time < candidate_time:
+                hard_pos += 1
+            else:
+                break
+        if hard_pos < len(hard_indices):
+            hard_time = events[hard_indices[hard_pos]].timestamp
+            assert hard_time is not None
+            if (hard_time - candidate_time).total_seconds() <= confirm_window:
                 return candidate_idx
     return None
 
@@ -497,25 +950,21 @@ def get_death_member(event: Event, members: list[Any]) -> Optional[Any]:
     return None
 
 
-def detect_encounters(events: list[Event], definitions: dict[str, Any],
-                      confirm_window: float) -> list[EncounterResult]:
+def detect_encounters(
+    events: list[Event],
+    definitions: dict[str, Any],
+    confirm_window: float,
+    wipe_idle_seconds: float = 30.0,
+) -> list[EncounterResult]:
     results: list[EncounterResult] = []
     for definition in definitions["encounters"]:
         instance_id = int(definition["instance_id"])
-        start_index = find_start(events, definition, confirm_window)
-        if start_index is None:
-            continue
-
-        start_event = events[start_index]
-        assert start_event.timestamp is not None
         members = definition["members"]
         member_keys = [
             str(member_npc_id(member) or member_name(member) or index)
             for index, member in enumerate(members)
         ]
         required_keys = set(member_keys)
-        deaths_by_member: dict[str, dict[str, Any]] = {}
-        seen_guids: dict[str, set[str]] = {key: set() for key in member_keys}
         completion = definition.get("completion", {})
         completion_type = completion.get("type", "all_members_dead")
         completion_groups = completion.get("any_member_groups", [])
@@ -524,70 +973,116 @@ def detect_encounters(events: list[Event], definitions: dict[str, Any],
             for member_idx, member in enumerate(members)
             if member_name(member)
         }
-        for idx in range(start_index, len(events)):
-            event = events[idx]
-            for member_idx, member in enumerate(members):
-                key = member_keys[member_idx]
-                npc_id = member_npc_id(member)
-                expected_name = member_name(member)
-                for guid, name in ((event.source_guid, event.source_name), (event.dest_guid, event.dest_name)):
-                    if ((npc_id is not None and extract_npc_id(guid) == npc_id) or
-                            (expected_name and name == expected_name)):
-                        if guid and guid != "0000000000000000":
-                            seen_guids[key].add(guid)
-            dead_member = get_death_member(event, members)
-            if dead_member and event.timestamp and event.timestamp >= start_event.timestamp:
-                dead_member_idx = next(i for i, member in enumerate(members) if member is dead_member)
-                key = member_keys[dead_member_idx]
-                if key not in deaths_by_member:
-                    deaths_by_member[key] = {
-                        "npc_id": member_npc_id(dead_member), "name": member_name(dead_member),
-                        "guid": event.dest_guid, "timestamp": event.timestamp_text,
-                        "line": event.line_number,
-                    }
 
-            group_completed = any(
-                set(name_to_key[name] for name in group if name in name_to_key).issubset(deaths_by_member)
-                and all(name in name_to_key for name in group)
-                for group in completion_groups
-            )
-            completed = (
-                completion_type == "all_members_dead" and required_keys.issubset(deaths_by_member)
-            ) or (
-                completion_type == "any_member_dead" and bool(deaths_by_member)
-            ) or (
-                completion_type == "any_member_group_dead" and group_completed
-            )
-            if completed:
-                # The final required death is the completion timestamp.
-                final_death = max(deaths_by_member.values(), key=lambda item: item["line"])
-                end_index = next(i for i in range(start_index, idx + 1)
-                                 if events[i].line_number == final_death["line"])
-                end_event = events[end_index]
-                assert end_event.timestamp is not None
+        search_from = 0
+        while search_from < len(events):
+            start_index = find_start(events, definition, confirm_window, start_from=search_from)
+            if start_index is None:
+                break
+
+            start_event = events[start_index]
+            assert start_event.timestamp is not None
+            deaths_by_member: dict[str, dict[str, Any]] = {}
+            seen_guids: dict[str, set[str]] = {key: set() for key in member_keys}
+            last_combat_idx = start_index
+            last_combat_time = start_event.timestamp
+            attempt_closed = False
+
+            for idx in range(start_index, len(events)):
+                event = events[idx]
+                dead_member = get_death_member(event, members)
+                if (
+                    dead_member is None
+                    and wipe_idle_seconds > 0
+                    and event.timestamp is not None
+                    and (event.timestamp - last_combat_time).total_seconds() >= wipe_idle_seconds
+                ):
+                    end_event = events[last_combat_idx]
+                    assert end_event.timestamp is not None
+                    results.append(EncounterResult(
+                        name=definition["name"], encounter_id=int(definition["encounter_id"]),
+                        instance_id=instance_id, start_index=start_index,
+                        start_timestamp=start_event.timestamp, start_line_number=start_event.line_number,
+                        end_index=last_combat_idx, end_timestamp=end_event.timestamp, end_line_number=end_event.line_number,
+                        status="wipe", completion_rule=completion_type,
+                        required_members=[member_name(m) or str(member_npc_id(m)) for m in members],
+                        confirmed_deaths=list(deaths_by_member.values()),
+                        seen_member_guids={k: sorted(v) for k, v in seen_guids.items()},
+                        warnings=[f"Boss combat went idle for >= {wipe_idle_seconds:.0f}s; classified as wipe."],
+                    ))
+                    search_from = idx
+                    attempt_closed = True
+                    break
+
+                if event_is_hard_combat(event, members) and event.timestamp is not None:
+                    last_combat_idx = idx
+                    last_combat_time = event.timestamp
+
+                for member_idx, member in enumerate(members):
+                    key = member_keys[member_idx]
+                    npc_id = member_npc_id(member)
+                    expected_name = member_name(member)
+                    for guid, name in ((event.source_guid, event.source_name), (event.dest_guid, event.dest_name)):
+                        if ((npc_id is not None and extract_npc_id(guid) == npc_id) or
+                                (expected_name and name == expected_name)):
+                            if guid and guid != "0000000000000000":
+                                seen_guids[key].add(guid)
+                if dead_member and event.timestamp and event.timestamp >= start_event.timestamp:
+                    dead_member_idx = next(i for i, member in enumerate(members) if member is dead_member)
+                    key = member_keys[dead_member_idx]
+                    if key not in deaths_by_member:
+                        deaths_by_member[key] = {
+                            "npc_id": member_npc_id(dead_member), "name": member_name(dead_member),
+                            "guid": event.dest_guid, "timestamp": event.timestamp_text,
+                            "line": event.line_number,
+                        }
+
+                group_completed = any(
+                    set(name_to_key[name] for name in group if name in name_to_key).issubset(deaths_by_member)
+                    and all(name in name_to_key for name in group)
+                    for group in completion_groups
+                )
+                completed = (
+                    completion_type == "all_members_dead" and required_keys.issubset(deaths_by_member)
+                ) or (
+                    completion_type == "any_member_dead" and bool(deaths_by_member)
+                ) or (
+                    completion_type == "any_member_group_dead" and group_completed
+                )
+                if completed:
+                    # The final required death is the completion timestamp.
+                    final_death = max(deaths_by_member.values(), key=lambda item: item["line"])
+                    end_index = next(i for i in range(start_index, idx + 1)
+                                     if events[i].line_number == final_death["line"])
+                    end_event = events[end_index]
+                    assert end_event.timestamp is not None
+                    results.append(EncounterResult(
+                        name=definition["name"], encounter_id=int(definition["encounter_id"]),
+                        instance_id=instance_id, start_index=start_index,
+                        start_timestamp=start_event.timestamp, start_line_number=start_event.line_number,
+                        end_index=end_index, end_timestamp=end_event.timestamp, end_line_number=end_event.line_number,
+                        status="completed", completion_rule=completion_type,
+                        required_members=[member_name(m) or str(member_npc_id(m)) for m in members],
+                        confirmed_deaths=list(deaths_by_member.values()),
+                        seen_member_guids={k: sorted(v) for k, v in seen_guids.items()}, warnings=[]
+                    ))
+                    search_from = len(events)
+                    attempt_closed = True
+                    break
+
+            if not attempt_closed:
                 results.append(EncounterResult(
                     name=definition["name"], encounter_id=int(definition["encounter_id"]),
                     instance_id=instance_id, start_index=start_index,
                     start_timestamp=start_event.timestamp, start_line_number=start_event.line_number,
-                    end_index=end_index, end_timestamp=end_event.timestamp, end_line_number=end_event.line_number,
-                    status="completed", completion_rule=completion_type,
+                    end_index=None, end_timestamp=None, end_line_number=None,
+                    status="incomplete_no_required_death_sequence", completion_rule=completion_type,
                     required_members=[member_name(m) or str(member_npc_id(m)) for m in members],
                     confirmed_deaths=list(deaths_by_member.values()),
-                    seen_member_guids={k: sorted(v) for k, v in seen_guids.items()}, warnings=[]
+                    seen_member_guids={k: sorted(v) for k, v in seen_guids.items()},
+                    warnings=["No complete required-member death sequence was found; no successful ENCOUNTER_END was generated."]
                 ))
                 break
-        else:
-            results.append(EncounterResult(
-                name=definition["name"], encounter_id=int(definition["encounter_id"]),
-                instance_id=instance_id, start_index=start_index,
-                start_timestamp=start_event.timestamp, start_line_number=start_event.line_number,
-                end_index=None, end_timestamp=None, end_line_number=None,
-                status="incomplete_no_required_death_sequence", completion_rule=completion_type,
-                required_members=[member_name(m) or str(member_npc_id(m)) for m in members],
-                confirmed_deaths=list(deaths_by_member.values()),
-                seen_member_guids={k: sorted(v) for k, v in seen_guids.items()},
-                warnings=["No complete required-member death sequence was found; no successful ENCOUNTER_END was generated."]
-            ))
     return sorted(results, key=lambda result: result.start_index)
 
 
@@ -620,17 +1115,32 @@ def format_synthetic(timestamp_text: str, event_type: str, encounter: EncounterR
     return f"{timestamp_text}  {payload}\n"
 
 
+def infer_encounter_group_size(events: list[Event], encounter: EncounterResult) -> int:
+    end_idx = encounter.end_index if encounter.end_index is not None else len(events) - 1
+    players: set[str] = set()
+    for idx in range(encounter.start_index, min(end_idx + 1, len(events))):
+        ev = events[idx]
+        if ev.source_guid.startswith("Player-"):
+            players.add(ev.source_guid)
+        if ev.dest_guid.startswith("Player-"):
+            players.add(ev.dest_guid)
+    return 10 if len(players) <= 10 else 25
+
+
 def build_output(events: list[Event], encounters: list[EncounterResult], purge: bool,
-                 pre_pull: float, post_pull: float, difficulty: int, group_size: int) -> tuple[list[str], dict[str, int]]:
+                 pre_pull: float, post_pull: float, difficulty: int,
+                 group_size: Optional[int]) -> tuple[list[str], dict[str, int]]:
     insert_before: dict[int, list[str]] = {}
     insert_after: dict[int, list[str]] = {}
     for encounter in encounters:
-        if encounter.completed:
+        if encounter.status in {"completed", "wipe"}:
             assert encounter.end_index is not None and encounter.end_timestamp is not None
+            enc_group_size = group_size if group_size is not None else infer_encounter_group_size(events, encounter)
+            success = 1 if encounter.completed else 0
             insert_before.setdefault(encounter.start_index, []).append(
-                format_synthetic(events[encounter.start_index].timestamp_text or encounter.start_timestamp.strftime("%m/%d %H:%M:%S.%f")[:-3], "ENCOUNTER_START", encounter, difficulty, group_size))
+                format_synthetic(events[encounter.start_index].timestamp_text or encounter.start_timestamp.strftime("%m/%d %H:%M:%S.%f")[:-3], "ENCOUNTER_START", encounter, difficulty, enc_group_size))
             insert_after.setdefault(encounter.end_index, []).append(
-                format_synthetic(events[encounter.end_index].timestamp_text or encounter.end_timestamp.strftime("%m/%d %H:%M:%S.%f")[:-3], "ENCOUNTER_END", encounter, difficulty, group_size, success=1))
+                format_synthetic(events[encounter.end_index].timestamp_text or encounter.end_timestamp.strftime("%m/%d %H:%M:%S.%f")[:-3], "ENCOUNTER_END", encounter, difficulty, enc_group_size, success=success))
 
     keep_indices: set[int] = set(range(len(events)))
     if purge:
@@ -685,13 +1195,26 @@ def main() -> int:
     parser.add_argument("--purge", action="store_true", help="Remove events outside detected encounter windows")
     parser.add_argument("--definitions", type=Path, help="Optional JSON encounter definitions file")
     parser.add_argument("--difficulty", type=int, default=1, help="Difficulty value written to synthetic encounter events (default: 1)")
-    parser.add_argument("--group-size", type=int, default=25, help="Group size written to synthetic encounter events (default: 25)")
+    parser.add_argument("--group-size", type=int, default=None,
+                         help="Group size written to synthetic encounter events (default: auto-detect 10 vs 25)")
     parser.add_argument("--confirm-window-seconds", type=float, default=8.0,
                          help="Time allowed between an initial target interaction and confirming combat (default: 8)")
+    parser.add_argument("--wipe-idle-seconds", type=float, default=30.0,
+                         help="Seconds without boss combat before closing an attempt as a wipe (default: 30; 0 to disable)")
     parser.add_argument("--pre-pull-seconds", type=float, default=5.0, help="Context retained before encounters in purge mode")
     parser.add_argument("--post-pull-seconds", type=float, default=5.0, help="Context retained after encounters in purge mode")
     parser.add_argument("--no-name-normalization", action="store_true",
                          help="Do not remove the observed trailing '-' from Player GUID names")
+    parser.add_argument("--no-overheal-reconstruction", action="store_true",
+                         help="Do not reconstruct overhealing from per-unit HP deficits")
+    parser.add_argument("--no-self-damage-heuristics", action="store_true",
+                         help="Disable Life Tap / Shadow Word: Death / Bloodrage HP-cost heuristics")
+    parser.add_argument("--out-of-combat-reset-seconds", type=float, default=15.0,
+                         help="Reset a unit's HP deficit after this many seconds without damage (default: 15; 0 to disable)")
+    parser.add_argument("--player-max-hp", type=Path,
+                         help="Optional JSON mapping Player GUID or name to max HP for writing ACL currentHP/maxHP")
+    parser.add_argument("--verbose-diagnostics", action="store_true",
+                         help="Include full per-line number arrays in diagnostics.json")
     parser.add_argument("--write-default-definitions", type=Path,
                          help="Write the default encounter definitions to this JSON file and exit")
     args = parser.parse_args()
@@ -703,18 +1226,40 @@ def main() -> int:
 
     if not args.input.exists():
         parser.error(f"Input file does not exist: {args.input}")
-    if args.group_size < 1:
+    if args.group_size is not None and args.group_size < 1:
         parser.error("--group-size must be at least 1")
+
+    player_max_hp: Optional[dict[str, int]] = None
+    if args.player_max_hp is not None:
+        player_max_hp = json.loads(args.player_max_hp.read_text(encoding="utf-8"))
 
     output_path = args.output or args.input.with_name(
         args.input.stem + ("_purged" if args.purge else "_processed") + args.input.suffix)
     report_path = output_path.with_suffix(output_path.suffix + ".diagnostics.json")
 
     definitions = load_definitions(args.definitions)
-    events, diagnostics = parse_log(args.input, normalize_names=not args.no_name_normalization)
+    events, diagnostics = parse_log(
+        args.input,
+        normalize_names=not args.no_name_normalization,
+        verbose_diagnostics=args.verbose_diagnostics,
+    )
     zone_instances = get_zone_instances(events)
     zone_instance = get_zone_instance(diagnostics)
-    encounters = detect_encounters(events, definitions, args.confirm_window_seconds)
+    encounters = detect_encounters(
+        events,
+        definitions,
+        args.confirm_window_seconds,
+        wipe_idle_seconds=args.wipe_idle_seconds,
+    )
+    overheal_summary: Optional[dict[str, Any]] = None
+    if not args.no_overheal_reconstruction:
+        overheal_summary = reconstruct_overhealing(
+            events,
+            encounters,
+            use_self_damage_heuristics=not args.no_self_damage_heuristics,
+            out_of_combat_reset_seconds=args.out_of_combat_reset_seconds,
+            player_max_hp=player_max_hp,
+        )
     output_lines, output_counts = build_output(
         events, encounters, args.purge, args.pre_pull_seconds, args.post_pull_seconds,
         args.difficulty, args.group_size)
@@ -723,20 +1268,25 @@ def main() -> int:
     diagnostics.update({
         "output": str(output_path), "diagnostics_report": str(report_path),
         "purge_enabled": args.purge, "name_normalization_enabled": not args.no_name_normalization,
+        "overheal_reconstruction_enabled": not args.no_overheal_reconstruction,
         "zone_instance_id_used": zone_instance, "difficulty_written": args.difficulty,
         "zone_instance_ids_seen": sorted({x for x in zone_instances if x is not None}),
-        "group_size_written": args.group_size, "output_counts": output_counts,
+        "group_size_written": args.group_size if args.group_size is not None else "auto",
+        "output_counts": output_counts,
+        "overhealing": overheal_summary,
         "encounters": [serialize_encounter(encounter, events) for encounter in encounters],
         "encounter_counts": {
             "detected": len(encounters),
             "completed": sum(e.completed for e in encounters),
-            "incomplete": sum(not e.completed for e in encounters),
+            "wipes": sum(e.status == "wipe" for e in encounters),
+            "incomplete": sum(e.status not in {"completed", "wipe"} for e in encounters),
         },
         "notes": [
-            "Only completed encounters receive synthetic ENCOUNTER_START/ENCOUNTER_END pairs.",
-            "An encounter without all required UNIT_DIED records is reported as incomplete; success is not guessed.",
+            "Completed encounters receive synthetic ENCOUNTER_START/ENCOUNTER_END (success=1) pairs; wipes receive success=0.",
+            "An encounter without all required UNIT_DIED records or idle wipe reset is reported as incomplete.",
             "The default encounter definitions are loaded from tbc_encounters.json beside this script.",
             "Player-name normalization removes one trailing hyphen only for Player- GUID source/destination names.",
+            "Overhealing is reconstructed via per-unit HP-deficit tracking and written to SPELL_HEAL/SPELL_PERIODIC_HEAL column 30.",
         ],
     })
     report_path.write_text(json.dumps(diagnostics, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
@@ -747,7 +1297,14 @@ def main() -> int:
     print(f"Parsed timestamped events: {diagnostics['timestamped_events']}")
     print(f"Malformed lines: {len(diagnostics['malformed_lines'])}")
     print(f"Player-name mappings: {len(diagnostics['name_changes'])} ({diagnostics['name_change_occurrences']} occurrences)")
-    print(f"Pet owner mappings: {len(diagnostics['pet_owner_mappings'])}")
+    print(f"Pet owner mappings: {len(diagnostics['pet_owner_mappings'])} | Totem owner mappings: {len(diagnostics['totem_owner_mappings'])}")
+    print(f"Proc attribution rewrites: {diagnostics['proc_attribution_rewrites']}")
+    if overheal_summary is not None:
+        print(
+            f"Overhealing reconstructed: {overheal_summary['heals_rewritten']} heals rewritten | "
+            f"raw={overheal_summary['total_raw_healing']:,} eff={overheal_summary['total_effective_healing']:,} "
+            f"oh={overheal_summary['total_overhealing']:,} ({overheal_summary['overall_overheal_pct']}%)"
+        )
     for pet in diagnostics["unmapped_pet_guids"]:
         names = ", ".join(name for name in pet["names"] if name)
         print(f"  WARNING: no owner link for pet {pet['guid']} ({names or 'unknown name'})")

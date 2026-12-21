@@ -2,7 +2,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from clean_tbc_logs import detect_encounters, load_definitions, parse_log
+from clean_tbc_logs import (
+    build_output,
+    detect_encounters,
+    load_definitions,
+    parse_log,
+    reconstruct_overhealing,
+)
 
 
 class EncounterDefinitionsTests(unittest.TestCase):
@@ -43,7 +49,7 @@ class PetOwnerAssignmentTests(unittest.TestCase):
         pet_attack = events[1]
         self.assertEqual(pet_attack.source_guid, "Player-1-00000001")
         self.assertEqual(pet_attack.source_name, "Hunter")
-        self.assertIn("SPELL_DAMAGE,Player-1-00000001,Hunter,", pet_attack.output_line)
+        self.assertIn('SPELL_DAMAGE,Player-1-00000001,"Hunter",', pet_attack.output_line)
         self.assertIn('Creature-0-1-0-0-19044-000000000001,"Gruul the Dragonkiller"', pet_attack.output_line)
         self.assertEqual(diagnostics["pet_event_rewrites"], 1)
 
@@ -60,7 +66,7 @@ class PetOwnerAssignmentTests(unittest.TestCase):
         pet_attack = events[1]
         self.assertEqual(pet_attack.source_guid, "Player-1-00004216")
         self.assertEqual(pet_attack.source_name, "Caryoptera")
-        self.assertIn("SPELL_DAMAGE,Player-1-00004216,Caryoptera,", pet_attack.output_line)
+        self.assertIn('SPELL_DAMAGE,Player-1-00004216,"Caryoptera",', pet_attack.output_line)
         self.assertEqual(
             diagnostics["pet_owner_mappings"]["Pet-0-1-0-0-1509702-0000000003"],
             {"guid": "Player-1-00004216", "name": "Caryoptera"},
@@ -82,7 +88,7 @@ class PetOwnerAssignmentTests(unittest.TestCase):
         pet_attack = events[3]
         self.assertEqual(pet_attack.source_guid, "Player-1-0000470A")
         self.assertEqual(pet_attack.source_name, "Hopi")
-        self.assertIn("SPELL_DAMAGE,Player-1-0000470A,Hopi,", pet_attack.output_line)
+        self.assertIn('SPELL_DAMAGE,Player-1-0000470A,"Hopi",', pet_attack.output_line)
         self.assertEqual(
             diagnostics["pet_owner_mappings"]["Pet-0-1-0-0-1638196-0000000004"],
             {"guid": "Player-1-0000470A", "name": "Hopi"},
@@ -102,9 +108,9 @@ class PetOwnerAssignmentTests(unittest.TestCase):
             events, diagnostics = parse_log(log_path, normalize_names=True)
 
         self.assertEqual(events[0].source_name, "Pfent")
-        self.assertIn("SWING_DAMAGE,Player-1-000041CE,Pfent,", events[0].output_line)
+        self.assertIn('SWING_DAMAGE,Player-1-000041CE,"Pfent",', events[0].output_line)
         self.assertEqual(events[2].source_name, "Creeshu")
-        self.assertIn("SPELL_DAMAGE,Player-1-000044DF,Creeshu,", events[2].output_line)
+        self.assertIn('SPELL_DAMAGE,Player-1-000044DF,"Creeshu",', events[2].output_line)
         self.assertEqual(
             diagnostics["pet_owner_mappings"]["Pet-0-1-0-0-1720348-0000000005"],
             {"guid": "Player-1-000041CE", "name": "Pfent"},
@@ -129,6 +135,95 @@ class PetOwnerAssignmentTests(unittest.TestCase):
         self.assertEqual(diagnostics["unmapped_pet_guids"], [
             {"guid": "Pet-0-1-0-0-1638196-000000000B", "names": ["Wakinyan"]},
         ])
+
+
+class OverhealingAndHpTrackingTests(unittest.TestCase):
+    def test_overhealing_deficit_and_optional_max_hp_acl_fields(self):
+        combat_log = """\
+11/20 19:29:00.000  SWING_DAMAGE,Creature-0-1-0-0-23574-00000001,"Boss",0x10a48,0x0,Player-1-00000001,"Tank-",0x514,0x0,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0,1000,1000,-1,1,0,0,0,nil,nil,nil
+11/20 19:29:01.000  SPELL_HEAL,Player-1-00000002,"Healer-",0x514,0x0,Player-1-00000001,"Tank-",0x514,0x0,25420,"Lesser Healing Wave",0x8,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0,1500,1500,0,0,nil
+11/20 19:29:02.000  SPELL_PERIODIC_HEAL,Player-1-00000002,"Healer-",0x514,0x0,Player-1-00000001,"Tank-",0x514,0x0,33763,"Lifebloom",0x8,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0,250,250,0,0,nil
+"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            log_path = Path(temp_dir) / "tbc.log"
+            log_path.write_text(combat_log, encoding="utf-8")
+            events, _ = parse_log(log_path, normalize_names=True)
+
+        summary = reconstruct_overhealing(events, [], player_max_hp={"Tank": 15000})
+        self.assertEqual(summary["total_raw_healing"], 1750)
+        self.assertEqual(summary["total_effective_healing"], 1000)
+        self.assertEqual(summary["total_overhealing"], 750)
+        # First heal: 500 overheal, Tank back at 15000/15000
+        self.assertEqual(events[1].fields[30], "500")
+        self.assertEqual(events[1].fields[14], "15000")
+        self.assertEqual(events[1].fields[15], "15000")
+        # Second heal: 100% overheal (250)
+        self.assertEqual(events[2].fields[30], "250")
+        # Damage event recorded currentHP = 14000 / 15000
+        self.assertEqual(events[0].fields[14], "14000")
+        self.assertEqual(events[0].fields[15], "15000")
+
+    def test_life_tap_and_swd_heuristics_reduce_false_overheal(self):
+        combat_log = """\
+11/20 19:29:00.000  SPELL_ENERGIZE,Player-1-00000003,"Lock-",0x512,0x0,Player-1-00000003,"Lock-",0x512,0x0,31818,"Life Tap",0x20,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0,1200.0000,0.0000,0,0
+11/20 19:29:01.000  SPELL_HEAL,Player-1-00000002,"Healer-",0x514,0x0,Player-1-00000003,"Lock-",0x512,0x0,25420,"Lesser Healing Wave",0x8,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0,1500,1500,0,0,nil
+"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            log_path = Path(temp_dir) / "tbc.log"
+            log_path.write_text(combat_log, encoding="utf-8")
+            events, _ = parse_log(log_path, normalize_names=True)
+
+        summary = reconstruct_overhealing(events, [])
+        # Life Tap 1200 mana / 1.2 = 1000 HP deficit -> 1000 effective, 500 overheal
+        self.assertEqual(summary["total_effective_healing"], 1000)
+        self.assertEqual(summary["total_overhealing"], 500)
+
+
+class ProcAndClassAttributionTests(unittest.TestCase):
+    def test_lifebloom_bloom_and_ilop_reattributed_to_druids(self):
+        combat_log = """\
+11/20 19:29:00.000  SPELL_AURA_APPLIED,Player-1-00000010,"Resto-",0x512,0x0,Player-1-00000020,"Pala-",0x514,0x0,33763,"Lifebloom",0x8,BUFF
+11/20 19:29:01.000  SPELL_CAST_SUCCESS,Player-1-00000020,"Pala-",0x514,0x0,Player-1-00000020,"Pala-",0x514,0x0,27179,"Holy Shield",0x2,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0
+11/20 19:29:07.000  SPELL_HEAL,Player-1-00000020,"Pala-",0x514,0x0,Player-1-00000020,"Pala-",0x514,0x0,33778,"Lifebloom",0x8,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0,1800,1800,0,0,nil
+11/20 19:29:08.000  SPELL_DAMAGE,Player-1-00000030,"Bear-",0x514,0x0,Creature-0-1-0-0-23574-00000001,"Boss",0x10a48,0x0,33987,"Mangle (Bear)",0x1,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0,500,500,-1,1,0,0,0,nil,nil,nil
+11/20 19:29:09.000  SPELL_PERIODIC_HEAL,Player-1-00000020,"Pala-",0x514,0x0,Player-1-00000020,"Pala-",0x514,0x0,34299,"Improved Leader of the Pack",0x1,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0,400,400,0,0,nil
+"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            log_path = Path(temp_dir) / "tbc.log"
+            log_path.write_text(combat_log, encoding="utf-8")
+            events, diagnostics = parse_log(log_path, normalize_names=True)
+
+        self.assertEqual(events[2].source_name, "Resto")
+        self.assertEqual(events[4].source_name, "Bear")
+        self.assertEqual(diagnostics["proc_attribution_rewrites"]["lifebloom_bloom_rewrites"], 1)
+        self.assertEqual(diagnostics["proc_attribution_rewrites"]["ilop_rewrites"], 1)
+        self.assertEqual(diagnostics["inferred_player_classes"]["Player-1-00000020"]["class"], "Paladin")
+        self.assertEqual(diagnostics["inferred_player_classes"]["Player-1-00000020"]["cross_class_anomalies"], {})
+
+
+class WipeAndTotemTests(unittest.TestCase):
+    def test_wipe_then_kill_splits_into_two_encounters_with_auto_group_size(self):
+        combat_log = """\
+11/12 13:15:00.000  ZONE_CHANGE,568,"Zul'Aman",1
+11/12 13:15:01.000  SPELL_DAMAGE,Player-1-00000001,"Tank",0x511,0x0,Creature-0-1-0-0-23863-000000000002,"Zul'jin",0x10a48,0x0,1,"Hit",0x1,100,100,0,0,0,0
+11/12 13:15:10.000  SPELL_DAMAGE,Player-1-00000001,"Tank",0x511,0x0,Creature-0-1-0-0-23863-000000000002,"Zul'jin",0x10a48,0x0,1,"Hit",0x1,100,100,0,0,0,0
+11/12 13:16:00.000  SPELL_CAST_SUCCESS,Player-1-00000001,"Tank",0x511,0x0,Player-1-00000001,"Tank",0x511,0x0,1,"Buff",0x1
+11/12 13:17:00.000  SPELL_DAMAGE,Player-1-00000001,"Tank",0x511,0x0,Creature-0-1-0-0-23863-000000000002,"Zul'jin",0x10a48,0x0,1,"Hit",0x1,100,100,0,0,0,0
+11/12 13:17:15.000  UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,Creature-0-1-0-0-23863-000000000002,"Zul'jin",0x10a48,0x0
+"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            log_path = Path(temp_dir) / "tbc.log"
+            log_path.write_text(combat_log, encoding="utf-8")
+            events, _ = parse_log(log_path, normalize_names=False)
+
+        definitions = load_definitions(None)
+        encounters = detect_encounters(events, definitions, confirm_window=8.0, wipe_idle_seconds=30.0)
+        self.assertEqual([(e.status, e.encounter_id) for e in encounters], [("wipe", 1194), ("completed", 1194)])
+        out_lines, counts = build_output(events, encounters, purge=False, pre_pull=5.0, post_pull=5.0, difficulty=1, group_size=None)
+        self.assertEqual(counts["synthetic_encounter_starts"], 2)
+        self.assertEqual(counts["synthetic_encounter_ends"], 2)
+        self.assertTrue(any('ENCOUNTER_END,1194,"Zul\'jin",1,10,0,' in line for line in out_lines))
+        self.assertTrue(any('ENCOUNTER_END,1194,"Zul\'jin",1,10,1,' in line for line in out_lines))
 
 
 if __name__ == "__main__":
