@@ -1,0 +1,109 @@
+# CrusaderLogs
+
+Combat log post-processor for custom **TBC Classic 2.5.3** server logs (`WoWCombatLog-*.txt`), preparing them for clean upload and analysis on **Warcraft Logs**.
+
+## What It Does
+
+1. **Encounter & Wipe Reconstruction**
+   - Reconstructs synthetic `ENCOUNTER_START` and `ENCOUNTER_END` boundaries from boss combat events and `UNIT_DIED` records (no native `ENCOUNTER_*` events required).
+   - Splits multi-pull bosses on combat idle gaps (`--wipe-idle-seconds`, default `30s`) into separate wipe (`success=0`) and kill (`success=1`) attempts.
+   - Auto-detects `group_size` (`10` vs `25`) from unique participating players unless `--group-size` is specified.
+   - Defaults to `--purge` mode (retains encounter windows + headers/zone/map metadata); use `--full` to keep the entire log.
+
+2. **Overhealing & Player HP Deficit Tracking**
+   - Custom TBC 2.5.3 logs emit `overhealing = 0` on every `SPELL_HEAL` / `SPELL_PERIODIC_HEAL`.
+   - Tracks per-unit (`Player-` and `Pet-`) HP deficit (`missing_hp`) across all damage and heal events and writes the calculated overhealing into **column 30** so Warcraft Logs natively displays Effective Healing and Overheal %.
+   - Accounts for unlogged self-HP costs (**Life Tap**, **Shadow Word: Death** backlash, **Bloodrage**), deaths, zone changes, and out-of-combat resets.
+   - Outputs per-healer overhealing and per-player HP-deficit summaries in `*.diagnostics.json`.
+
+3. **Pet, Totem & Cross-Class Proc Attribution**
+   - Normalizes player names by stripping the server's trailing `-` (`"Name-"` → `"Name"`) while preserving double quotes.
+   - Maps `Pet-` GUIDs (via summons, buffs, heals, energizes, and template IDs) and Shaman `Creature-` totems back to their owning `Player-`.
+   - Re-attributes server-misattributed cross-class procs (`Lifebloom` bloom `33778` → Resto Druid; `Improved Leader of the Pack` `34299` → Feral Druid) so Warcraft Logs does not misclassify player classes/specs.
+   - Infers each player's TBC class/spec and flags any remaining cross-class anomalies in `*.diagnostics.json`.
+
+4. **Optional Companion Addon for HP & Resource (Mana/Rage/Energy) Graphs**
+   - Includes `addon/CrusaderLogTracker/` (TBC 2.5.3) to record real raid/target HP and Mana/Rage/Energy snapshots into `SavedVariables\CrusaderLogTracker.lua`.
+   - When provided via `--companion-data` (or `config.json`), `clean_tbc_logs.py` merges real `infoGUID`, `currentHP`, `maxHP`, `resourceType`, `currentResource`, and `maxResource` into the ACL fields so Warcraft Logs renders full HP% and Resource graphs.
+   - **Completely optional**: running `clean_tbc_logs.py` without companion data works standalone.
+
+---
+
+## Configuring Your WoW Client Location
+
+You can configure your client/log paths in any of three ways (highest priority first):
+
+### 1. CLI flags
+```powershell
+# Explicit log file
+python clean_tbc_logs.py "D:\WoW\_classic_\Logs\WoWCombatLog-112026_192400.txt"
+
+# Auto-pick latest log from a custom WoW client or Logs folder
+python clean_tbc_logs.py --wow-dir "D:\MyWoWClient"
+python clean_tbc_logs.py --log-dir "D:\MyWoWClient\_classic_\Logs"
+```
+
+### 2. Local `config.json` (recommended, git-ignored)
+Copy `config.example.json` to `config.json` and edit your paths:
+```json
+{
+  "wow_dir": "D:\\Crusader-Storm_WoW_Client_v2.5.3\\Crusader-Storm_WoW_2.5.3",
+  "log_dir": "",
+  "log_pattern": "WoWCombatLog-*.txt",
+  "companion_data": ""
+}
+```
+- If `log_dir` is empty, it defaults to `<wow_dir>\_classic_\Logs`.
+- If `companion_data` is empty, the parser runs standalone (no companion required).
+
+### 3. Environment variables
+- `CRUSADER_WOW_DIR` — WoW client root (uses `<CRUSADER_WOW_DIR>\_classic_\Logs`)
+- `CRUSADER_LOG_DIR` — direct path to the `Logs` folder
+
+---
+
+## Usage Examples
+
+```powershell
+# Auto-pick latest combat log, purge to encounters, normalize names, reconstruct overhealing
+python clean_tbc_logs.py
+
+# Preserve the full log (no purging)
+python clean_tbc_logs.py --full
+
+# Include optional companion addon SavedVariables for Warcraft Logs HP & Resource graphs
+python clean_tbc_logs.py --companion-data "D:\...\WTF\Account\<ACCOUNT>\SavedVariables\CrusaderLogTracker.lua"
+
+# Write output to a specific file or directory
+python clean_tbc_logs.py -o "D:\ProcessedLogs"
+```
+
+### Key CLI Flags
+| Flag | Default | Description |
+|---|---|---|
+| `input` | *(latest in log dir)* | Optional path to a specific combat log file |
+| `--wow-dir` | *(from config/env)* | WoW client root directory |
+| `--log-dir` | *(from config/env)* | Direct path to the `Logs` directory |
+| `--purge` / `--full` | `--purge` | Purge outside encounter windows vs. keep full log |
+| `--wipe-idle-seconds` | `30.0` | Seconds of boss combat idle before closing as a wipe (`0` disables) |
+| `--group-size` | *(auto 10/25)* | Override synthetic `ENCOUNTER_*` group size |
+| `--no-overheal-reconstruction` | `False` | Disable HP-deficit overhealing calculation |
+| `--no-self-damage-heuristics` | `False` | Disable Life Tap / SW:D / Bloodrage HP-cost heuristics |
+| `--out-of-combat-reset-seconds` | `15.0` | Reset unit HP deficit after N seconds without damage |
+| `--player-max-hp <json>` | `None` | Optional `{guid_or_name: max_hp}` JSON for ACL HP fields |
+| `--companion-data <path>` | `None` | Optional `CrusaderLogTracker.lua` (or JSON) for ACL HP & Resource graphs |
+| `--verbose-diagnostics` | `False` | Include full per-line number arrays in `diagnostics.json` |
+
+---
+
+## Optional Companion Addon Setup
+
+See [`addon/CrusaderLogTracker/README.md`](addon/CrusaderLogTracker/README.md) for install instructions and in-game `/clt` commands.
+
+---
+
+## Running Tests
+
+```powershell
+python -m unittest discover -v
+```

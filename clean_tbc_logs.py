@@ -15,6 +15,7 @@ import bisect
 import csv
 import io
 import json
+import os
 import re
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
@@ -132,6 +133,44 @@ class EncounterResult:
         if self.end_timestamp is None:
             return None
         return int((self.end_timestamp - self.start_timestamp).total_seconds() * 1000)
+
+
+def load_client_config(config_path: Optional[Path] = None) -> dict[str, Any]:
+    """Load optional local config.json beside clean_tbc_logs.py for client/log paths."""
+    path = config_path or Path(__file__).with_name("config.json")
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def resolve_log_dir(
+    cli_log_dir: Optional[Path] = None,
+    cli_wow_dir: Optional[Path] = None,
+    config: Optional[dict[str, Any]] = None,
+) -> Path:
+    """Resolve the combat log directory from CLI flags, env vars, config.json, or default."""
+    cfg = config if config is not None else load_client_config()
+    if cli_log_dir is not None:
+        return cli_log_dir
+    if cli_wow_dir is not None:
+        return cli_wow_dir / "_classic_" / "Logs"
+    env_log_dir = os.environ.get("CRUSADER_LOG_DIR", "").strip()
+    if env_log_dir:
+        return Path(env_log_dir)
+    env_wow_dir = os.environ.get("CRUSADER_WOW_DIR", "").strip()
+    if env_wow_dir:
+        return Path(env_wow_dir) / "_classic_" / "Logs"
+    cfg_log_dir = str(cfg.get("log_dir", "")).strip()
+    if cfg_log_dir:
+        return Path(cfg_log_dir)
+    cfg_wow_dir = str(cfg.get("wow_dir", "")).strip()
+    if cfg_wow_dir:
+        return Path(cfg_wow_dir) / "_classic_" / "Logs"
+    return DEFAULT_LOG_DIR
 
 
 def get_latest_combat_log(
@@ -1446,7 +1485,11 @@ def serialize_encounter(encounter: EncounterResult, events: list[Event]) -> dict
 def main() -> int:
     parser = argparse.ArgumentParser(description="Reconstruct encounter boundaries in custom TBC 2.5.3 combat logs.")
     parser.add_argument("input", nargs="?", type=Path, default=None,
-                        help="Optional source combat log (defaults to latest log in DEFAULT_LOG_DIR)")
+                        help="Optional source combat log (defaults to latest log in configured Logs dir)")
+    parser.add_argument("--wow-dir", type=Path, default=None,
+                        help="WoW client root directory (uses <wow-dir>/_classic_/Logs)")
+    parser.add_argument("--log-dir", type=Path, default=None,
+                        help="Direct path to the WoW Logs directory")
     parser.add_argument("-o", "--output", type=Path, help="Output log path or target directory")
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(
@@ -1505,14 +1548,26 @@ def main() -> int:
     if args.player_max_hp is not None:
         player_max_hp = json.loads(args.player_max_hp.read_text(encoding="utf-8"))
 
+    client_config = load_client_config()
+    companion_path = args.companion_data
+    if companion_path is None:
+        cfg_companion = str(client_config.get("companion_data", "")).strip()
+        if cfg_companion and Path(cfg_companion).is_file():
+            companion_path = Path(cfg_companion)
     if args.companion_data is not None and not args.companion_data.exists():
         parser.error(f"Companion data file does not exist: {args.companion_data}")
+
+    resolved_input = args.input
+    if resolved_input is None:
+        log_dir = resolve_log_dir(args.log_dir, args.wow_dir, client_config)
+        pattern = str(client_config.get("log_pattern", LOG_PATTERN) or LOG_PATTERN)
+        resolved_input = get_latest_combat_log(log_dir=log_dir, pattern=pattern)
 
     purge_enabled = not args.full
     normalize_enabled = not args.no_name_normalization
     definitions = load_definitions(args.definitions)
     events, diagnostics = parse_log(
-        path=args.input,
+        path=resolved_input,
         normalize_names=normalize_enabled,
         verbose_diagnostics=args.verbose_diagnostics,
     )
@@ -1535,8 +1590,8 @@ def main() -> int:
         wipe_idle_seconds=args.wipe_idle_seconds,
     )
     companion_summary: Optional[dict[str, Any]] = None
-    if args.companion_data is not None:
-        snapshots = load_companion_snapshots(args.companion_data)
+    if companion_path is not None:
+        snapshots = load_companion_snapshots(companion_path)
         companion_summary = merge_companion_acl_data(
             events,
             snapshots,
