@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,6 +6,10 @@ from pathlib import Path
 from clean_tbc_logs import (
     build_output,
     detect_encounters,
+    find_companion_data,
+    get_latest_combat_log,
+    load_client_config,
+    load_companion_players,
     load_companion_snapshots,
     load_definitions,
     merge_companion_acl_data,
@@ -33,7 +38,7 @@ class EncounterDefinitionsTests(unittest.TestCase):
 
         self.assertEqual(
             [(encounter.encounter_id, encounter.status) for encounter in encounters],
-            [(647, "completed"), (1194, "completed")],
+            [(650, "completed"), (1194, "completed")],
         )
 
 
@@ -162,8 +167,10 @@ class OverhealingAndHpTrackingTests(unittest.TestCase):
         # Second heal: 100% overheal (250)
         self.assertEqual(events[2].fields[30], "250")
         # Damage event recorded currentHP = 14000 / 15000
-        self.assertEqual(events[0].fields[14], "14000")
-        self.assertEqual(events[0].fields[15], "15000")
+        # (swing events have no spell columns, so their ACL block starts at 9, not 12)
+        self.assertEqual(events[0].fields[9], "Player-1-00000001")
+        self.assertEqual(events[0].fields[11], "14000")
+        self.assertEqual(events[0].fields[12], "15000")
 
     def test_life_tap_and_swd_heuristics_reduce_false_overheal(self):
         combat_log = """\
@@ -267,6 +274,114 @@ CrusaderLogTrackerDB = {
         self.assertEqual(events[1].fields[19], "1")
         self.assertEqual(events[1].fields[20], "45")
         self.assertEqual(events[1].fields[21], "100")
+
+
+ACL = "0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0"
+
+
+def cast(second, guid, name, spell_id, spell):
+    return (f'11/20 19:29:{second:02d}.000  SPELL_CAST_SUCCESS,{guid},"{name}",0x512,0x0,'
+            f'0000000000000000,nil,0x80000000,0x80000000,{spell_id},"{spell}",0x1,{ACL}\n')
+
+
+def aura(second, kind, guid, name, spell_id, spell):
+    unit = f'{guid},"{name}",0x512,0x0'
+    return f'11/20 19:29:{second:02d}.000  SPELL_AURA_{kind},{unit},{unit},{spell_id},"{spell}",0x1,BUFF\n'
+
+
+class ReportedIssueTests(unittest.TestCase):
+    ROGUE, BEAR = "Player-1-000000A1", "Player-1-000000A2"
+    PALA, PALB = "Player-1-000000B1", "Player-1-000000B2"
+    HUNTER = "Player-1-000000C1"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+
+    def parse(self, text, **kwargs):
+        path = self.dir / "tbc.log"
+        path.write_text(text, encoding="utf-8")
+        return parse_log(path, normalize_names=True, **kwargs)
+
+    def test_self_sourced_area_aura_goes_to_its_provider(self):
+        events, diagnostics = self.parse(
+            cast(0, self.ROGUE, "Rogue", 26862, "Sinister Strike") + cast(0, self.BEAR, "Bear", 33987, "Mangle (Bear)")
+            + aura(1, "APPLIED", self.ROGUE, "Rogue", 24932, "Leader of the Pack")
+            + aura(2, "REMOVED", self.ROGUE, "Rogue", 24932, "Leader of the Pack"))
+        self.assertEqual([e.source_name for e in events[2:]], ["Bear", "Bear"])
+        self.assertEqual([e.dest_name for e in events[2:]], ["Rogue", "Rogue"])
+        self.assertEqual(diagnostics["proc_attribution_rewrites"]["area_aura_rewrites"], 2)
+
+    def test_ambiguous_area_aura_source_is_blanked_not_guessed(self):
+        events, _ = self.parse(
+            cast(0, self.ROGUE, "Rogue", 26862, "Sinister Strike") + cast(0, self.PALA, "Pala", 27137, "Flash of Light")
+            + cast(0, self.PALB, "Palb", 27179, "Holy Shield")
+            + aura(1, "APPLIED", self.ROGUE, "Rogue", 27149, "Devotion Aura"))
+        self.assertIn("SPELL_AURA_APPLIED,0000000000000000,nil,0x80000000,0x80000000," + self.ROGUE, events[3].output_line)
+
+    def test_blessing_a_pet_does_not_make_the_paladin_its_owner(self):
+        pet = 'Pet-0-1-0-0-850447-0000000001,"Ravager",0x1112,0x0'
+        bite = f'11/20 19:29:03.000  SPELL_DAMAGE,{pet},Creature-0-1-0-0-23574-000056ABAA,"Boss",0x10a48,0x0,35298,"Gore",0x1,{ACL},100,100,-1,1,0,0,0,nil,nil,nil\n'
+        bless = f'11/20 19:29:01.000  SPELL_AURA_APPLIED,{self.PALA},"Pala",0x514,0x0,{pet},25895,"Greater Blessing of Salvation",0x2,BUFF\n'
+        events, _ = self.parse(bless + bite)
+        self.assertEqual(events[1].source_name, "Ravager")
+        owner = {"Pet-0-1-0-0-850447-0000000001": {"guid": self.HUNTER, "name": "Hunter"}}
+        events, _ = self.parse(bless + bite, companion_pets=owner)
+        self.assertIn(f'SPELL_DAMAGE,{self.HUNTER},"Hunter",0x512,', events[1].output_line)
+
+    def test_unchanged_companion_values_stay_valid_until_the_next_sample(self):
+        lua = self.dir / "CrusaderLogTracker.lua"
+        lua.write_text(f'x = {{ "11/20 19:29:00.000,{self.PALA},9000,9000,0,8000,8000;11/20 19:29:10.500,{self.PALA},4000,9000,0,7000,8000", }}', encoding="utf-8")
+        events, _ = self.parse(cast(9, self.PALA, "Pala", 1, "A") + cast(11, self.PALA, "Pala", 1, "A") + cast(40, self.PALA, "Pala", 1, "A"))
+        merge_companion_acl_data(events, load_companion_snapshots(lua))
+        self.assertEqual([e.fields[14] for e in events], ["9000", "4000", "0"])
+
+    def test_companion_class_and_gear_are_used(self):
+        lua = self.dir / "CrusaderLogTracker.lua"
+        lua.write_text(f'x = {{ "P2~11/20 19:28:00.000~{self.PALA}~Pala-~PALADIN~BloodElf~70~Horde~0/49/12~1/2/3/4/5/6~1:29068:120:2999:25896.70,24033.70;16:28749:115:0:", }}', encoding="utf-8")
+        players, _ = load_companion_players(lua)
+        boss = 'Creature-0-1-0-0-23863-000000000002,"Zul\'jin",0x10a48,0x0'
+        events, diagnostics = self.parse(
+            f'11/20 19:29:01.000  SPELL_DAMAGE,{self.PALA},"Pala",0x511,0x0,{boss},1,"Hit",0x1,100,100,0,0,0,0\n'
+            f'11/20 19:29:09.000  UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,{boss}\n', companion_players=players)
+        info = diagnostics["inferred_player_classes"][self.PALA]
+        self.assertEqual((info["class"], info["spec"], info["source"]), ("Paladin", "Protection", "companion"))
+        encounters = detect_encounters(events, load_definitions(None), confirm_window=8.0)
+        lines, counts = build_output(events, encounters, True, 5, 5, 1, None, companion_players=players)
+        self.assertEqual((counts["combatant_info_lines"], counts["synthetic_encounter_starts"]), (1, 1))
+        self.assertIn("ENCOUNTER_START", lines[0])
+        self.assertIn(f"COMBATANT_INFO,{self.PALA},0,1,2,3,4,5,", lines[1])
+        self.assertIn("(0,49,12),(),[(29068,120,(2999,0,0),(),(25896,70,24033,70)),(0,0,(),(),()),", lines[1])
+
+    def test_latest_log_skips_processed_output_and_companion_is_discovered(self):
+        logs = self.dir / "_classic_" / "Logs"
+        saved = self.dir / "_classic_" / "WTF" / "Account" / "ME" / "SavedVariables"
+        logs.mkdir(parents=True); saved.mkdir(parents=True)
+        for age, name in ((100, "WoWCombatLog-1.txt"), (0, "WoWCombatLog-1_purged_norm_pets.txt")):
+            (logs / name).write_text("x", encoding="utf-8")
+            stamp = (logs / name).stat().st_mtime - age
+            os.utime(logs / name, (stamp, stamp))
+        (saved / "CrusaderLogTracker.lua").write_text("x", encoding="utf-8")
+        self.assertEqual(get_latest_combat_log(logs).name, "WoWCombatLog-1.txt")
+        self.assertEqual(find_companion_data([logs]), saved / "CrusaderLogTracker.lua")
+
+    def test_encounter_ids_match_the_game_table(self):
+        found = {e["name"]: (e["encounter_id"], e["instance_id"]) for e in load_definitions(None)["encounters"]}
+        expected = {
+            "Attumen the Huntsman": (652, 532), "Prince Malchezaar": (661, 532), "Nightbane": (662, 532),
+            "High King Maulgar": (649, 565), "Gruul the Dragonkiller": (650, 565), "Magtheridon": (651, 544),
+            "Void Reaver": (731, 550), "High Astromancer Solarian": (732, 550), "Kael'thas Sunstrider": (733, 550),
+            "Akil'zon": (1189, 568), "Nalorakk": (1190, 568),
+        }
+        self.assertEqual({name: found[name] for name in expected}, expected)
+        self.assertEqual(len({v[0] for v in found.values()}), len(found))
+
+    def test_broken_config_is_reported(self):
+        config = self.dir / "config.json"
+        config.write_text('{"wow_dir": "D:\\WoW"}', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            load_client_config(config)
 
 
 if __name__ == "__main__":

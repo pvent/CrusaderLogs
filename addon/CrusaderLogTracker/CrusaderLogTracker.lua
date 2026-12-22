@@ -1,146 +1,349 @@
--- CrusaderLogTracker: Lightweight HP & Resource (Mana/Rage/Energy) snapshot logger
+-- CrusaderLogTracker: HP/resource snapshots, plus class, talents and gear per player,
 -- for TBC Classic 2.5.3 custom-server combat logs.
 --
--- Records compact snapshots to SavedVariables (CrusaderLogTrackerDB) only when a
--- unit's HP or primary resource changes, keeping file size minimal.
+-- SavedVariables layout (CrusaderLogTrackerDB, version 2):
+--   samples = { "<sample>;<sample>;...", ... }
+--       sample: MM/DD HH:MM:SS.mmm,guid,hp,maxHp,powerType,power,maxPower
+--   players = { "P2~time~guid~name~CLASS~race~level~faction~t1/t2/t3~str/agi/sta/int/spi/armor~gear", ... }
+--       gear: slot:itemId:itemLevel:enchantId:gemId.gemLevel,gemId.gemLevel;...
+--   pets = { ["Pet-guid"] = "ownerGuid~ownerName" }
 
 local ADDON_NAME = "CrusaderLogTracker"
+local DB_VERSION = 2
 local DEFAULT_INTERVAL = 0.5
-local MAX_SAMPLES = 250000
+local HEARTBEAT = 5          -- rewrite unchanged values this often, so gaps are detectable
+local CHUNK_SIZE = 100       -- samples per saved string (Lua limits constants per file)
+local MAX_SAMPLES = 1000000
+local MAX_PLAYER_RECORDS = 5000
+local INSPECT_DELAY = 2      -- seconds between inspect requests
+local INSPECT_TIMEOUT = 5
+local INSPECT_REFRESH = 600  -- re-inspect a player after this many seconds
 
 local frame = CreateFrame("Frame")
-local elapsedSinceSample = 0
-local inCombat = false
-local lastState = {}
+local sinceSample, sinceScan = 0, 0
+local tracking = false
+local lastState, lastWrite = {}, {}
+local buffer = {}
+local lastPlayerRecord = {}
+local inspectedAt, attemptedAt = {}, {}
+local pendingGuid, pendingUnit, pendingSince
+local wallSecond, wallTick = nil, 0
+
+local function say(text)
+    DEFAULT_CHAT_FRAME:AddMessage("|cff00ff00[" .. ADDON_NAME .. "]|r " .. text)
+end
 
 local function ensureDB()
-    if type(CrusaderLogTrackerDB) ~= "table" then
-        CrusaderLogTrackerDB = {}
-    end
-    if type(CrusaderLogTrackerDB.samples) ~= "table" then
-        CrusaderLogTrackerDB.samples = {}
-    end
-    if type(CrusaderLogTrackerDB.interval) ~= "number" or CrusaderLogTrackerDB.interval < 0.1 then
-        CrusaderLogTrackerDB.interval = DEFAULT_INTERVAL
+    if type(CrusaderLogTrackerDB) ~= "table" then CrusaderLogTrackerDB = {} end
+    local db = CrusaderLogTrackerDB
+    if type(db.samples) ~= "table" then db.samples = {} end
+    if type(db.players) ~= "table" then db.players = {} end
+    if type(db.pets) ~= "table" then db.pets = {} end
+    if type(db.sampleCount) ~= "number" then db.sampleCount = #db.samples end
+    if type(db.interval) ~= "number" or db.interval < 0.1 then db.interval = DEFAULT_INTERVAL end
+    db.version = DB_VERSION
+end
+
+-- GetTime() is not aligned to wall-clock seconds, so note when time() ticks over
+-- and measure milliseconds from there.
+local function updateClock()
+    local now = time()
+    if now ~= wallSecond then
+        wallSecond, wallTick = now, GetTime()
     end
 end
 
-local function formatLogTimestamp()
-    -- Matches WoWCombatLog local timestamp format: "MM/DD HH:MM:SS.mmm"
-    local now = GetTime()
-    local ms = math.floor((now - math.floor(now)) * 1000)
-    return string.format("%s.%03d", date("%m/%d %H:%M:%S"), ms)
+local function timestamp()
+    updateClock()
+    local ms = math.floor((GetTime() - wallTick) * 1000)
+    if ms > 999 then ms = 999 end
+    if ms < 0 then ms = 0 end
+    return string.format("%s.%03d", date("%m/%d %H:%M:%S", wallSecond), ms)
 end
 
-local function recordUnit(unit, ts, seenGuids)
-    if not UnitExists(unit) then
-        return
+local function flush()
+    if #buffer > 0 then
+        local samples = CrusaderLogTrackerDB.samples
+        samples[#samples + 1] = table.concat(buffer, ";")
+        buffer = {}
     end
+end
+
+-- Calls fn(unit, petUnit) for the player and every group member.
+local function forEachMember(fn)
+    if IsInRaid() then
+        for i = 1, GetNumGroupMembers() do fn("raid" .. i, "raidpet" .. i) end
+    else
+        fn("player", "pet")
+        if IsInGroup() then
+            for i = 1, GetNumSubgroupMembers() do fn("party" .. i, "partypet" .. i) end
+        end
+    end
+end
+
+local function recordUnit(unit, ts, seen)
+    if not UnitExists(unit) then return end
     local guid = UnitGUID(unit)
-    if not guid or seenGuids[guid] then
-        return
-    end
-    seenGuids[guid] = true
+    if not guid or seen[guid] then return end
+    seen[guid] = true
 
-    local hp = UnitHealth(unit) or 0
     local maxHp = UnitHealthMax(unit) or 0
-    if maxHp <= 0 then
-        return
-    end
+    if maxHp <= 0 then return end
     local powerType = UnitPowerType(unit) or -1
-    local power = UnitPower(unit, powerType) or 0
-    local maxPower = UnitPowerMax(unit, powerType) or 0
+    local state = string.format("%d,%d,%d,%d,%d", UnitHealth(unit) or 0, maxHp, powerType,
+        UnitPower(unit, powerType) or 0, UnitPowerMax(unit, powerType) or 0)
+    local now = GetTime()
+    if lastState[guid] == state and now - (lastWrite[guid] or 0) < HEARTBEAT then return end
 
-    local stateKey = string.format("%d,%d,%d,%d,%d", hp, maxHp, powerType, power, maxPower)
-    if lastState[guid] == stateKey then
+    local db = CrusaderLogTrackerDB
+    if db.sampleCount >= MAX_SAMPLES then
+        if not db.full then
+            db.full = true
+            say("|cffff5555Sample storage is full.|r Process your logs, then run /clt clear.")
+        end
         return
     end
-    lastState[guid] = stateKey
-
-    local samples = CrusaderLogTrackerDB.samples
-    if #samples < MAX_SAMPLES then
-        samples[#samples + 1] = string.format("%s,%s,%s", ts, guid, stateKey)
-    end
+    lastState[guid], lastWrite[guid] = state, now
+    db.sampleCount = db.sampleCount + 1
+    buffer[#buffer + 1] = ts .. "," .. guid .. "," .. state
+    if #buffer >= CHUNK_SIZE then flush() end
 end
 
 local function sampleAllUnits()
-    local ts = formatLogTimestamp()
-    local seenGuids = {}
+    local ts, seen = timestamp(), {}
+    forEachMember(function(unit, pet)
+        recordUnit(unit, ts, seen)
+        recordUnit(pet, ts, seen)
+    end)
+    recordUnit("target", ts, seen)
+    recordUnit("focus", ts, seen)
+    -- Whatever the group is targeting: this is how bosses are covered.
+    forEachMember(function(unit) recordUnit(unit .. "target", ts, seen) end)
+end
 
-    recordUnit("player", ts, seenGuids)
-    recordUnit("target", ts, seenGuids)
-    recordUnit("focus", ts, seenGuids)
+local function groupInCombat()
+    local found = false
+    forEachMember(function(unit)
+        if not found and UnitExists(unit) and UnitAffectingCombat(unit) then found = true end
+    end)
+    return found
+end
 
-    if IsInRaid() then
-        local numMembers = GetNumGroupMembers()
-        for i = 1, numMembers do
-            recordUnit("raid" .. i, ts, seenGuids)
-            recordUnit("raidpet" .. i, ts, seenGuids)
+local function readTalents(isInspect)
+    local points = { 0, 0, 0 }
+    local ok = pcall(function()
+        for tab = 1, 3 do
+            for i = 1, (GetNumTalents(tab, isInspect) or 0) do
+                local _, _, _, _, rank = GetTalentInfo(tab, i, isInspect)
+                points[tab] = points[tab] + (tonumber(rank) or 0)
+            end
         end
-    elseif IsInGroup() then
-        local numMembers = GetNumSubgroupMembers()
-        for i = 1, numMembers do
-            recordUnit("party" .. i, ts, seenGuids)
-            recordUnit("partypet" .. i, ts, seenGuids)
+    end)
+    if not ok then return "0/0/0" end
+    return table.concat(points, "/")
+end
+
+local function itemLevel(item)
+    local _, _, _, level = GetItemInfo(item)
+    return level or 0
+end
+
+local function readGear(unit)
+    local gear = {}
+    for slot = 1, 19 do
+        local link = GetInventoryItemLink(unit, slot)
+        local body = link and link:match("item:([%-%d:]+)")
+        if body then
+            local parts = {}
+            for value in (body .. ":"):gmatch("([^:]*):") do parts[#parts + 1] = tonumber(value) or 0 end
+            local gems = {}
+            for i = 3, 6 do
+                local gem = parts[i] or 0
+                if gem > 0 then gems[#gems + 1] = gem .. "." .. itemLevel(gem) end
+            end
+            gear[#gear + 1] = string.format("%d:%d:%d:%d:%s", slot, parts[1] or 0, itemLevel(link),
+                parts[2] or 0, table.concat(gems, ","))
         end
+    end
+    return table.concat(gear, ";")
+end
+
+local function recordPlayer(unit, isInspect, hasDetails)
+    if not UnitExists(unit) or not UnitIsPlayer(unit) then return false end
+    local guid, name = UnitGUID(unit), UnitName(unit)
+    local _, class = UnitClass(unit)
+    if not guid or not class then return false end
+    local _, race = UnitRace(unit)
+
+    local stats = { 0, 0, 0, 0, 0, 0 }
+    if UnitIsUnit(unit, "player") then
+        for i = 1, 5 do
+            local _, value = UnitStat("player", i)
+            stats[i] = value or 0
+        end
+        local _, armor = UnitArmor("player")
+        stats[6] = armor or 0
+    end
+
+    local gear = hasDetails and readGear(unit) or ""
+    local talents = hasDetails and readTalents(isInspect) or "0/0/0"
+    local record = table.concat({
+        guid, name or "", class, race or "", UnitLevel(unit) or 0, UnitFactionGroup(unit) or "",
+        talents, table.concat(stats, "/"), gear,
+    }, "~")
+    local players = CrusaderLogTrackerDB.players
+    if lastPlayerRecord[guid] ~= record and #players < MAX_PLAYER_RECORDS then
+        lastPlayerRecord[guid] = record
+        players[#players + 1] = "P2~" .. timestamp() .. "~" .. record
+    end
+    return gear ~= ""
+end
+
+local function recordRoster()
+    recordPlayer("player", false, true)
+    forEachMember(function(unit, pet)
+        local guid = UnitExists(unit) and UnitGUID(unit)
+        if not guid then return end
+        -- Class is always readable. Gear and talents need an inspect.
+        if not lastPlayerRecord[guid] and not UnitIsUnit(unit, "player") then
+            recordPlayer(unit, false, false)
+        end
+        local petGuid = UnitExists(pet) and UnitGUID(pet)
+        if petGuid then
+            CrusaderLogTrackerDB.pets[petGuid] = guid .. "~" .. (UnitName(unit) or "")
+        end
+    end)
+end
+
+local function inspectWindowOpen()
+    return InspectFrame and InspectFrame:IsShown()
+end
+
+local function inspectNext()
+    local now = GetTime()
+    if pendingGuid then
+        if now - pendingSince < INSPECT_TIMEOUT then return end
+        pendingGuid = nil
+    end
+    if inspectWindowOpen() or InCombatLockdown() then return end
+
+    local best, bestGuid, bestAttempt
+    forEachMember(function(unit)
+        if not UnitExists(unit) or UnitIsUnit(unit, "player") or not UnitIsConnected(unit) then return end
+        local guid = UnitGUID(unit)
+        if inspectedAt[guid] and now - inspectedAt[guid] < INSPECT_REFRESH then return end
+        if not CheckInteractDistance(unit, 1) or not CanInspect(unit) then return end
+        local attempt = attemptedAt[guid] or 0
+        if not best or attempt < bestAttempt then best, bestGuid, bestAttempt = unit, guid, attempt end
+    end)
+    if best then
+        pendingGuid, pendingUnit, pendingSince = bestGuid, best, now
+        attemptedAt[bestGuid] = now
+        NotifyInspect(best)
     end
 end
 
-frame:RegisterEvent("ADDON_LOADED")
-frame:RegisterEvent("PLAYER_REGEN_DISABLED")
-frame:RegisterEvent("PLAYER_REGEN_ENABLED")
+local function onInspectReady(guid)
+    if not pendingGuid or (guid and guid ~= pendingGuid) then return end
+    if UnitGUID(pendingUnit) == pendingGuid and recordPlayer(pendingUnit, true, true) then
+        inspectedAt[pendingGuid] = GetTime()
+    end
+    pendingGuid = nil
+    if ClearInspectPlayer and not inspectWindowOpen() then ClearInspectPlayer() end
+end
+
+local function setTracking(active)
+    if active == tracking then return end
+    tracking = active
+    if active then
+        lastState, lastWrite = {}, {}
+        sinceSample = 0
+        recordRoster()
+        sampleAllUnits()
+    else
+        sampleAllUnits()
+        flush()
+    end
+end
+
+for _, event in ipairs({ "ADDON_LOADED", "PLAYER_REGEN_DISABLED", "PLAYER_LOGOUT",
+    "INSPECT_READY", "INSPECT_TALENT_READY" }) do
+    pcall(frame.RegisterEvent, frame, event) -- event names differ between client builds
+end
 
 frame:SetScript("OnEvent", function(_, event, arg1)
-    if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
-        ensureDB()
-        DEFAULT_CHAT_FRAME:AddMessage(
-            string.format("|cff00ff00[%s]|r Loaded (%d saved samples, interval %.2fs). Commands: /clt status | clear | interval <sec>",
-                ADDON_NAME, #CrusaderLogTrackerDB.samples, CrusaderLogTrackerDB.interval)
-        )
+    if event == "ADDON_LOADED" then
+        if arg1 == ADDON_NAME then
+            ensureDB()
+            say(string.format("Loaded (%d samples saved). Commands: /clt status | clear | interval <sec>",
+                CrusaderLogTrackerDB.sampleCount))
+        end
     elseif event == "PLAYER_REGEN_DISABLED" then
-        inCombat = true
-        elapsedSinceSample = 0
-        lastState = {}
-        sampleAllUnits()
-    elseif event == "PLAYER_REGEN_ENABLED" then
-        sampleAllUnits()
-        inCombat = false
+        setTracking(true)
+    elseif event == "PLAYER_LOGOUT" then
+        flush()
+    elseif event == "INSPECT_READY" then
+        onInspectReady(arg1)
+    elseif event == "INSPECT_TALENT_READY" then
+        onInspectReady(nil)
     end
 end)
 
 frame:SetScript("OnUpdate", function(_, elapsed)
-    if not inCombat then
-        return
+    if not CrusaderLogTrackerDB or not CrusaderLogTrackerDB.sampleCount then return end
+    updateClock()
+    sinceScan = sinceScan + elapsed
+    if sinceScan >= INSPECT_DELAY then
+        sinceScan = 0
+        -- Follow the group's combat state, not ours, so dying does not stop the recording.
+        setTracking(groupInCombat())
+        recordRoster()
+        if not tracking then inspectNext() end
     end
-    elapsedSinceSample = elapsedSinceSample + elapsed
-    local interval = (CrusaderLogTrackerDB and CrusaderLogTrackerDB.interval) or DEFAULT_INTERVAL
-    if elapsedSinceSample >= interval then
-        elapsedSinceSample = 0
-        sampleAllUnits()
+    if tracking then
+        sinceSample = sinceSample + elapsed
+        if sinceSample >= CrusaderLogTrackerDB.interval then
+            sinceSample = 0
+            sampleAllUnits()
+        end
     end
 end)
 
 SLASH_CRUSADERLOGTRACKER1 = "/clt"
 SlashCmdList["CRUSADERLOGTRACKER"] = function(msg)
     ensureDB()
-    local cmd, arg = msg:match("^(%S+)%s*(.*)$")
+    local db = CrusaderLogTrackerDB
+    local cmd, arg = (msg or ""):match("^(%S+)%s*(.*)$")
     cmd = (cmd or "status"):lower()
     if cmd == "clear" then
-        CrusaderLogTrackerDB.samples = {}
-        lastState = {}
-        DEFAULT_CHAT_FRAME:AddMessage("|cff00ff00[CrusaderLogTracker]|r Cleared all saved samples.")
+        db.samples, db.players, db.pets, db.sampleCount, db.full = {}, {}, {}, 0, nil
+        buffer, lastState, lastWrite = {}, {}, {}
+        lastPlayerRecord, inspectedAt, attemptedAt = {}, {}, {}
+        say("Cleared all saved data.")
     elseif cmd == "interval" then
-        local val = tonumber(arg)
-        if val and val >= 0.1 and val <= 5.0 then
-            CrusaderLogTrackerDB.interval = val
-            DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff00ff00[CrusaderLogTracker]|r Sample interval set to %.2fs.", val))
+        local value = tonumber(arg)
+        if value and value >= 0.1 and value <= 5 then
+            db.interval = value
+            say(string.format("Sample interval set to %.2fs.", value))
         else
-            DEFAULT_CHAT_FRAME:AddMessage("|cffff5555[CrusaderLogTracker]|r Usage: /clt interval <0.1 - 5.0>")
+            say("Usage: /clt interval <0.1 - 5.0>")
         end
     else
-        DEFAULT_CHAT_FRAME:AddMessage(
-            string.format("|cff00ff00[CrusaderLogTracker]|r Samples: %d | Interval: %.2fs | InCombat: %s",
-                #CrusaderLogTrackerDB.samples, CrusaderLogTrackerDB.interval, tostring(inCombat))
-        )
+        local total, ready, missing = 0, 0, {}
+        forEachMember(function(unit)
+            if UnitExists(unit) then
+                total = total + 1
+                if UnitIsUnit(unit, "player") or inspectedAt[UnitGUID(unit)] then
+                    ready = ready + 1
+                else
+                    missing[#missing + 1] = UnitName(unit) or unit
+                end
+            end
+        end)
+        say(string.format("Samples: %d | Interval: %.2fs | Recording: %s | Gear captured: %d/%d",
+            db.sampleCount, db.interval, tostring(tracking), ready, total))
+        if #missing > 0 then
+            say("Still need gear from (stand close, out of combat): " .. table.concat(missing, ", "))
+        end
     end
 end

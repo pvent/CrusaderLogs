@@ -38,6 +38,7 @@ DEFAULT_LOG_DIR = Path(
     r"D:\Crusader-Storm_WoW_Client_v2.5.3\Crusader-Storm_WoW_2.5.3\_classic_\Logs"
 )
 LOG_PATTERN = "WoWCombatLog-*.txt"
+PROCESSED_LOG_RE = re.compile(r"_(?:(?:purged|full)_(?:norm|nonorm)(?:_pets)?|purged|processed)$")
 
 # Events that can be used as the initial pull candidate. A candidate must be
 # followed by hard combat evidence within --confirm-window-seconds.
@@ -141,10 +142,25 @@ def load_client_config(config_path: Optional[Path] = None) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"Cannot read {path}: {exc}. In JSON, Windows paths need double backslashes or forward slashes."
+        ) from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} must contain a JSON object")
+    return data
+
+
+def find_companion_data(log_dirs: list[Path]) -> Optional[Path]:
+    """Find the newest CrusaderLogTracker.lua under the client that owns one of these Logs folders."""
+    matches = [
+        path
+        for log_dir in log_dirs
+        for path in (log_dir.parent / "WTF" / "Account").glob("*/SavedVariables/CrusaderLogTracker.lua")
+        if path.is_file()
+    ]
+    return max(matches, key=lambda path: path.stat().st_mtime) if matches else None
 
 
 def resolve_log_dir(
@@ -181,7 +197,11 @@ def get_latest_combat_log(
     if not log_dir.is_dir():
         raise FileNotFoundError(f"Combat log directory not found: {log_dir}")
 
-    matches = [p for p in log_dir.glob(pattern) if p.is_file()]
+    # Our own output lands in the same folder and matches the same pattern.
+    matches = [
+        p for p in log_dir.glob(pattern)
+        if p.is_file() and not PROCESSED_LOG_RE.search(p.stem)
+    ]
     if not matches:
         raise FileNotFoundError(f"No files matching '{pattern}' in {log_dir}")
 
@@ -268,9 +288,12 @@ def normalize_player_names(fields: list[str]) -> tuple[list[str], list[dict[str,
     return result, changed
 
 
-def pass_one_build_pet_registry(events: list[Event]) -> dict[str, dict[str, str]]:
-    """Map pets using summons, player-pet interactions, summon proximity, and pet templates."""
-    pet_to_owner: dict[str, dict[str, str]] = {}
+def pass_one_build_pet_registry(
+    events: list[Event],
+    known_owners: Optional[dict[str, dict[str, str]]] = None,
+) -> dict[str, dict[str, str]]:
+    """Map pets using companion data, summons, owner-only effects, summon proximity, and pet templates."""
+    pet_to_owner: dict[str, dict[str, str]] = {guid: dict(owner) for guid, owner in (known_owners or {}).items()}
     pet_names: dict[str, set[str]] = {}
     first_seen_idx: dict[str, int] = {}
 
@@ -326,15 +349,7 @@ def pass_one_build_pet_registry(events: list[Event]) -> dict[str, dict[str, str]
                 "name": event.dest_name,
             })
 
-    # Any non-damage Player -> Pet event (buffs, heals, auras, energizes) strongly points to owner.
-    for event in events:
-        if event.source_guid.startswith("Player-") and event.dest_guid.startswith("Pet-"):
-            etype = event.event_type or ""
-            if not etype.startswith(HOSTILE_OR_NEUTRAL_PREFIXES) and etype != "SPELL_CAST_FAILED":
-                pet_to_owner.setdefault(event.dest_guid, {
-                    "guid": event.source_guid,
-                    "name": event.source_name,
-                })
+    # Generic buffs and heals are not ownership evidence: paladins bless other players' pets.
 
     # Summon-like SPELL_CAST_SUCCESS / SPELL_SUMMON proximity before a Pet- GUID first appears.
     summon_casts: list[tuple[int, Optional[datetime], str, str, str]] = []
@@ -466,6 +481,15 @@ def rewrite_event_fields(
     return True
 
 
+def as_player_flags(flags: str) -> str:
+    """Turn a pet/guardian/totem unit-flag value into its owner's: type and control become player."""
+    try:
+        value = int(flags, 16)
+    except ValueError:
+        return flags
+    return hex((value & ~0xFF00) | 0x0500)
+
+
 def rewrite_pet_events(event: Event, pet_to_owner: dict[str, dict[str, str]]) -> bool:
     """Replace a pet/totem event's source identity with its registered owner's."""
     owner = pet_to_owner.get(event.source_guid)
@@ -473,7 +497,7 @@ def rewrite_pet_events(event: Event, pet_to_owner: dict[str, dict[str, str]]) ->
         return False
     return rewrite_event_fields(
         event,
-        {1: owner["guid"], 2: owner["name"]},
+        {1: owner["guid"], 2: owner["name"], 3: as_player_flags(event.fields[3])},
         quoted_fields={2},
     )
 
@@ -564,102 +588,178 @@ CLASS_SIGNATURE_SPELLS: dict[str, dict[str, set[str]]] = {
 FERAL_INDICATORS = {"Mangle (Bear)", "Mangle (Cat)", "Lacerate", "Swipe", "Shred", "Maul"}
 
 
-def fix_misattributed_procs(events: list[Event]) -> dict[str, int]:
-    """Re-attribute cross-class proc heals that the custom server logs with the wrong source.
+# Area buffs that this server logs with the recipient as the caster:
+# aura name -> (class that provides it, spec that provides it if talent-only).
+AREA_AURA_PROVIDERS: dict[str, tuple[str, Optional[str]]] = {
+    "Leader of the Pack": ("Druid", "Feral"),
+    "Tree of Life": ("Druid", "Restoration"),
+    "Moonkin Aura": ("Druid", "Balance"),
+    "Devotion Aura": ("Paladin", None),
+    "Retribution Aura": ("Paladin", None),
+    "Concentration Aura": ("Paladin", None),
+    "Crusader Aura": ("Paladin", None),
+    "Fire Resistance Aura": ("Paladin", None),
+    "Frost Resistance Aura": ("Paladin", None),
+    "Shadow Resistance Aura": ("Paladin", None),
+    "Sanctity Aura": ("Paladin", "Retribution"),
+    "Trueshot Aura": ("Hunter", "Marksmanship"),
+    "Ferocious Inspiration": ("Hunter", "Beast Mastery"),
+    "Unleashed Rage": ("Shaman", "Enhancement"),
+    "Totem of Wrath": ("Shaman", "Elemental"),
+    "Windfury Totem": ("Shaman", None),
+    "Grace of Air": ("Shaman", None),
+    "Wrath of Air Totem": ("Shaman", None),
+    "Strength of Earth": ("Shaman", None),
+    "Stoneskin": ("Shaman", None),
+    "Mana Spring": ("Shaman", None),
+    "Healing Stream": ("Shaman", None),
+    "Blood Pact": ("Warlock", None),
+    "Battle Shout": ("Warrior", None),
+    "Commanding Shout": ("Warrior", None),
+}
+NULL_GUID = "0000000000000000"
 
-    Fixes:
-    - Lifebloom bloom (33778): server logs source = healed target instead of the Resto Druid.
-    - Improved Leader of the Pack (34299): server logs source = player who crit instead of the Feral Druid.
+
+def fix_misattributed_procs(
+    events: list[Event],
+    player_classes: dict[str, dict[str, Any]],
+) -> dict[str, int]:
+    """Give procs and area auras back to the player who provides them.
+
+    The server logs these with the recipient as the source, which makes players look
+    like they cast other classes' spells. When the provider cannot be determined, an
+    aura's source is blanked rather than guessed.
     """
-    lifebloom_caster_by_target: dict[str, dict[str, str]] = {}
-    feral_druids: dict[str, str] = {}
+    counts = {
+        "lifebloom_bloom_rewrites": 0, "ilop_rewrites": 0,
+        "area_aura_rewrites": 0, "area_aura_sources_blanked": 0,
+    }
+    flags_by_player: dict[str, str] = {}
     for event in events:
-        if event.fields is None or len(event.fields) <= 10:
-            continue
-        if event.source_guid.startswith("Player-") and event.fields[10] in FERAL_INDICATORS:
-            feral_druids[event.source_guid] = event.source_name
+        if event.source_guid.startswith("Player-") and event.fields and len(event.fields) > 3:
+            flags_by_player.setdefault(event.source_guid, event.fields[3])
 
-    unique_feral = next(iter(feral_druids.items())) if len(feral_druids) == 1 else None
-    counts = {"lifebloom_bloom_rewrites": 0, "ilop_rewrites": 0}
+    def providers(class_name: str, spec: Optional[str]) -> list[str]:
+        same_class = [g for g, info in player_classes.items() if info["class"] == class_name]
+        if spec is not None and len(same_class) > 1:
+            return [g for g in same_class if player_classes[g]["spec"] == spec]
+        return same_class
+
+    def assign(event: Event, guid: str) -> bool:
+        assert event.fields is not None
+        return rewrite_event_fields(
+            event,
+            {1: guid, 2: player_classes[guid]["name"], 3: flags_by_player.get(guid, event.fields[3])},
+            quoted_fields={2},
+        )
+
+    ferals = providers("Druid", "Feral")
+    lifebloom_by_target: dict[str, str] = {}
+    last_caster: dict[str, str] = {}
+    active: dict[tuple[str, str], Optional[str]] = {}
 
     for event in events:
-        if event.fields is None or len(event.fields) <= 10:
+        if event.fields is None or len(event.fields) <= 10 or not event.source_guid.startswith("Player-"):
             continue
-        spell_id = event.fields[9]
-        if (
-            spell_id == "33763"
-            and event.source_guid.startswith("Player-")
-            and event.dest_guid
-            and event.event_type in {"SPELL_AURA_APPLIED", "SPELL_AURA_APPLIED_DOSE", "SPELL_AURA_REFRESH", "SPELL_PERIODIC_HEAL"}
-        ):
-            lifebloom_caster_by_target[event.dest_guid] = {
-                "guid": event.source_guid,
-                "name": event.source_name,
-            }
-        elif spell_id == "33778" and event.event_type == "SPELL_HEAL":
-            caster = lifebloom_caster_by_target.get(event.dest_guid)
-            if caster is not None and event.source_guid != caster["guid"]:
-                if rewrite_event_fields(event, {1: caster["guid"], 2: caster["name"]}, quoted_fields={2}):
-                    counts["lifebloom_bloom_rewrites"] += 1
-        elif (
-            spell_id == "34299"
-            and event.event_type in {"SPELL_HEAL", "SPELL_PERIODIC_HEAL"}
-            and unique_feral is not None
-            and event.source_guid != unique_feral[0]
-        ):
-            if rewrite_event_fields(event, {1: unique_feral[0], 2: unique_feral[1]}, quoted_fields={2}):
+        spell_id, spell_name, event_type = event.fields[9], event.fields[10], event.event_type or ""
+
+        if event_type == "SPELL_CAST_SUCCESS":
+            last_caster[spell_name] = event.source_guid
+        elif spell_id == "33763" and event_type.startswith(("SPELL_AURA_APPLIED", "SPELL_AURA_REFRESH", "SPELL_PERIODIC_HEAL")):
+            lifebloom_by_target[event.dest_guid] = event.source_guid
+        elif spell_id == "33778" and event_type == "SPELL_HEAL":
+            caster = lifebloom_by_target.get(event.dest_guid)
+            if caster in player_classes and caster != event.source_guid and assign(event, caster):
+                counts["lifebloom_bloom_rewrites"] += 1
+        elif spell_id == "34299" and event_type in {"SPELL_HEAL", "SPELL_PERIODIC_HEAL"}:
+            if len(ferals) == 1 and event.source_guid != ferals[0] and assign(event, ferals[0]):
                 counts["ilop_rewrites"] += 1
+        elif spell_name in AREA_AURA_PROVIDERS and event_type.startswith("SPELL_AURA_"):
+            class_name, spec = AREA_AURA_PROVIDERS[spell_name]
+            if player_classes.get(event.source_guid, {}).get("class") == class_name:
+                continue
+            key = (event.dest_guid, spell_id)
+            if event_type != "SPELL_AURA_APPLIED" and key in active:
+                provider = active[key]  # keep applied/removed pairs consistent
+            else:
+                candidates = providers(class_name, spec)
+                provider = last_caster.get(spell_name) or last_caster.get(spell_name + " Totem")
+                if player_classes.get(provider or "", {}).get("class") != class_name:
+                    provider = candidates[0] if len(candidates) == 1 else None
+                active[key] = provider
+            if provider is not None:
+                if assign(event, provider):
+                    counts["area_aura_rewrites"] += 1
+            elif rewrite_event_fields(event, {1: NULL_GUID, 2: "nil", 3: "0x80000000", 4: "0x80000000"}):
+                counts["area_aura_sources_blanked"] += 1
 
     return counts
 
 
-def infer_player_classes(events: list[Event]) -> dict[str, dict[str, Any]]:
-    """Infer each player's TBC class and spec from outgoing spells and flag cross-class anomalies."""
-    spell_counts: dict[str, dict[str, int]] = {}
-    player_names: dict[str, str] = {}
+TALENT_TREES: dict[str, tuple[str, str, str]] = {
+    "Druid": ("Balance", "Feral", "Restoration"),
+    "Hunter": ("Beast Mastery", "Marksmanship", "Survival"),
+    "Mage": ("Arcane", "Fire", "Frost"),
+    "Paladin": ("Holy", "Protection", "Retribution"),
+    "Priest": ("Discipline", "Holy", "Shadow"),
+    "Rogue": ("Assassination", "Combat", "Subtlety"),
+    "Shaman": ("Elemental", "Enhancement", "Restoration"),
+    "Warlock": ("Affliction", "Demonology", "Destruction"),
+    "Warrior": ("Arms", "Fury", "Protection"),
+}
+
+
+def infer_player_classes(
+    events: list[Event],
+    companion_players: Optional[dict[str, list[dict[str, Any]]]] = None,
+) -> dict[str, dict[str, Any]]:
+    """Determine each player's class and spec: companion data first, else the spells they cast.
+
+    Actual casts are used when there are any, because procs from trinkets, totems and
+    other players' buffs also appear with the player as source.
+    """
+    casts: dict[str, dict[str, int]] = {}
+    effects: dict[str, dict[str, int]] = {}
+    names: dict[str, str] = {}
     for event in events:
-        if (
-            event.source_guid.startswith("Player-")
-            and event.fields is not None
-            and len(event.fields) > 10
-            and event.event_type in {"SPELL_CAST_SUCCESS", "SPELL_DAMAGE", "SPELL_HEAL", "SPELL_PERIODIC_HEAL"}
-        ):
-            player_names[event.source_guid] = event.source_name
-            bucket = spell_counts.setdefault(event.source_guid, {})
-            spell_name = event.fields[10]
-            bucket[spell_name] = bucket.get(spell_name, 0) + 1
+        if not event.source_guid.startswith("Player-") or event.fields is None or len(event.fields) <= 10:
+            continue
+        names[event.source_guid] = event.source_name
+        if event.event_type in {"SPELL_CAST_SUCCESS", "SPELL_CAST_START"}:
+            bucket = casts.setdefault(event.source_guid, {})
+        elif event.event_type in {"SPELL_DAMAGE", "SPELL_HEAL", "SPELL_PERIODIC_HEAL"}:
+            bucket = effects.setdefault(event.source_guid, {})
+        else:
+            continue
+        bucket[event.fields[10]] = bucket.get(event.fields[10], 0) + 1
 
     results: dict[str, dict[str, Any]] = {}
-    for guid, counts in sorted(spell_counts.items()):
-        class_scores: dict[str, int] = {}
+    for guid, name in sorted(names.items()):
         spec_scores: dict[str, dict[str, int]] = {}
-        for cls_name, specs in CLASS_SIGNATURE_SPELLS.items():
-            cls_total = 0
-            for spec_name, sig_spells in specs.items():
-                score = sum(counts.get(s, 0) for s in sig_spells)
-                if score > 0:
-                    spec_scores.setdefault(cls_name, {})[spec_name] = score
-                    cls_total += score
-            if cls_total > 0:
-                class_scores[cls_name] = cls_total
+        for counts in (casts.get(guid, {}), effects.get(guid, {})):
+            for class_name, specs in CLASS_SIGNATURE_SPELLS.items():
+                scores = {spec: sum(counts.get(s, 0) for s in spells) for spec, spells in specs.items()}
+                if any(scores.values()):
+                    spec_scores[class_name] = scores
+            if spec_scores:
+                break
+        totals = {class_name: sum(scores.values()) for class_name, scores in spec_scores.items()}
+        best_class = max(totals, key=lambda c: totals[c]) if totals else "Unknown"
+        source = "spells"
 
-        if not class_scores:
-            results[guid] = {
-                "name": player_names.get(guid, ""),
-                "class": "Unknown",
-                "spec": "Unknown",
-                "cross_class_anomalies": {},
-            }
-            continue
+        records = (companion_players or {}).get(guid)
+        if records:
+            best_class, source = records[-1]["class"], "companion"
+        scores = spec_scores.get(best_class, {})
+        best_spec = max(scores, key=lambda s: scores[s]) if scores else "Unknown"
+        if records and best_class in TALENT_TREES:
+            talents = next((r["talents"] for r in reversed(records) if any(r["talents"])), None)
+            if talents:
+                best_spec = TALENT_TREES[best_class][talents.index(max(talents))]
 
-        best_class = max(class_scores, key=lambda c: class_scores[c])
-        best_spec = max(spec_scores[best_class], key=lambda s: spec_scores[best_class][s])
-        anomalies = {c: sc for c, sc in class_scores.items() if c != best_class}
         results[guid] = {
-            "name": player_names.get(guid, ""),
-            "class": best_class,
-            "spec": best_spec,
-            "cross_class_anomalies": anomalies,
+            "name": name, "class": best_class, "spec": best_spec, "source": source,
+            "cross_class_anomalies": {c: n for c, n in totals.items() if c != best_class},
         }
     return results
 
@@ -685,7 +785,7 @@ def reconstruct_overhealing(
     """Track per-unit HP deficit (missing_hp) and populate overhealing (field 30) on heals.
 
     If player_max_hp is provided (mapping GUID or player name -> max HP), also writes
-    ACL currentHP (field 14) and maxHP (field 15) on heal/damage events for those units.
+    ACL infoGUID, currentHP and maxHP on heal/damage events for those units.
     """
     encounter_start_indices = {enc.start_index for enc in encounters}
     # Pre-index unit deaths by timestamp window to detect Shadow Word: Death kills.
@@ -715,6 +815,18 @@ def reconstruct_overhealing(
         if name and not item["name"]:
             item["name"] = name
         return item
+
+    def _acl_hp_fields(event: Event, guid: str, name: str) -> dict[int, str]:
+        """ACL columns for the unit's estimated HP, or nothing if unknown or already filled."""
+        max_hp = _resolve_max_hp(guid, name)
+        base = ACL_EVENT_BASE_INDEX[event.event_type or ""][0]
+        if max_hp is None or event.fields is None or len(event.fields) <= base + 3 or event.fields[base + 3] != "0":
+            return {}
+        return {
+            base: guid,
+            base + 2: str(max(0, max_hp - deficit.get(guid, 0))),
+            base + 3: str(max_hp),
+        }
 
     def _resolve_max_hp(guid: str, name: str) -> Optional[int]:
         if guid in max_hp_map:
@@ -757,10 +869,9 @@ def reconstruct_overhealing(
                     if deficit[dst] > u["max_deficit_seen"]:
                         u["max_deficit_seen"] = deficit[dst]
 
-                    max_hp = _resolve_max_hp(dst, event.dest_name)
-                    if max_hp is not None and len(event.fields) > 15 and event.fields[15] == "0":
-                        cur_hp = max(0, max_hp - deficit[dst])
-                        rewrite_event_fields(event, {14: str(cur_hp), 15: str(max_hp)})
+                    acl_fields = _acl_hp_fields(event, dst, event.dest_name)
+                    if acl_fields:
+                        rewrite_event_fields(event, acl_fields)
 
                 # Shadow Word: Death (32996) backlash heuristic when server omits self-damage.
                 if (
@@ -840,11 +951,7 @@ def reconstruct_overhealing(
                 effective = min(amt, cur_deficit)
                 overheal = amt - effective
                 deficit[dst] = cur_deficit - effective
-                replacements: dict[int, str] = {30: str(overheal)}
-                max_hp = _resolve_max_hp(dst, event.dest_name)
-                if max_hp is not None and len(event.fields) > 15 and event.fields[15] == "0":
-                    replacements[14] = str(max(0, max_hp - deficit[dst]))
-                    replacements[15] = str(max_hp)
+                replacements: dict[int, str] = {30: str(overheal), **_acl_hp_fields(event, dst, event.dest_name)}
                 if rewrite_event_fields(event, replacements):
                     rewritten_heals += 1
 
@@ -881,9 +988,74 @@ def reconstruct_overhealing(
     }
 
 
+# Version 1 stored one sample per string, version 2 joins many with ";".
 COMPANION_SAMPLE_RE = re.compile(
-    r'"(\d{1,2}/\d{1,2} \d{2}:\d{2}:\d{2}\.\d{3}),([^",]+),(\d+),(\d+),(-?\d+),(\d+),(\d+)"'
+    r'(?<=[";])(\d{1,2}/\d{1,2} \d{2}:\d{2}:\d{2}\.\d{3}),([^",;]+),(\d+),(\d+),(-?\d+),(\d+),(\d+)(?=[";])'
 )
+COMPANION_PLAYER_RE = re.compile(r'"P2~([^"]*)"')
+COMPANION_PET_RE = re.compile(r'\["(Pet-[^"]+)"\]\s*=\s*"([^"~]+)~([^"]*)"')
+
+
+def load_companion_players(path: Path) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, str]]]:
+    """Load class/talent/gear records per player and pet owners from CrusaderLogTracker.lua."""
+    players: dict[str, list[dict[str, Any]]] = {}
+    if path.suffix.lower() == ".json":
+        return players, {}
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    current_day: Optional[datetime] = None
+    for match in COMPANION_PLAYER_RE.finditer(text):
+        parts = match.group(1).split("~")
+        if len(parts) != 10:
+            continue
+        when, guid, name, class_token, race, level, faction, talents, stats, gear_text = parts
+        timestamp, current_day = parse_timestamp(when, current_day)
+        gear: dict[int, dict[str, Any]] = {}
+        for item in filter(None, gear_text.split(";")):
+            slot, item_id, item_level, enchant, gems = item.split(":")
+            gear[int(slot)] = {
+                "item_id": int(item_id), "item_level": int(item_level), "enchant": int(enchant),
+                "gems": [tuple(int(x) for x in gem.split(".")) for gem in filter(None, gems.split(","))],
+            }
+        players.setdefault(guid, []).append({
+            "timestamp": timestamp, "name": name.rstrip("-"), "class": class_token.capitalize(),
+            "race": race, "level": int(level), "faction": faction,
+            "talents": [int(x) for x in talents.split("/")],
+            "stats": [int(x) for x in stats.split("/")], "gear": gear,
+        })
+    pets = {
+        pet: {"guid": owner, "name": name.rstrip("-")}
+        for pet, owner, name in COMPANION_PET_RE.findall(text)
+    }
+    return players, pets
+
+
+def format_combatant_info(guid: str, records: list[dict[str, Any]], at: datetime) -> Optional[str]:
+    """Build a COMBATANT_INFO payload (Classic Era layout) from the gear known at a pull.
+
+    Uses the last inspected record before the pull, or the first one after it.
+    """
+    detailed = [r for r in records if r["gear"]]
+    if not detailed:
+        return None
+    record = next((r for r in reversed(detailed) if r["timestamp"] <= at), detailed[0])
+    items = []
+    for slot in range(1, 20):
+        item = record["gear"].get(slot)
+        if item is None:
+            items.append("(0,0,(),(),())")
+            continue
+        enchant = f"({item['enchant']},0,0)" if item["enchant"] else "()"
+        gems = ",".join(str(value) for gem in item["gems"] for value in gem)
+        items.append(f"({item['item_id']},{item['item_level']},{enchant},(),({gems}))")
+    *attributes, armor = record["stats"]
+    values = [
+        "COMBATANT_INFO", guid, 1 if record["faction"] == "Alliance" else 0,
+        *attributes, *([0] * 15), armor, 0,
+        "(" + ",".join(str(t) for t in record["talents"]) + ")", "()",
+        "[" + ",".join(items) + "]", "[]", 0, 0, "()",
+    ]
+    return ",".join(str(value) for value in values)
+
 
 ACL_EVENT_BASE_INDEX: dict[str, tuple[int, str]] = {
     "SWING_DAMAGE": (9, "dest"),
@@ -940,9 +1112,13 @@ def load_companion_snapshots(path: Path) -> dict[str, tuple[list[float], list[tu
 def merge_companion_acl_data(
     events: list[Event],
     snapshots: dict[str, tuple[list[float], list[tuple[int, int, int, int, int]]]],
-    max_delta_seconds: float = 2.0,
+    max_delta_seconds: float = 15.0,
 ) -> dict[str, Any]:
-    """Populate ACL infoGUID, HP, and Resource fields from optional companion addon snapshots."""
+    """Populate ACL infoGUID, HP, and Resource fields from optional companion addon snapshots.
+
+    The addon records changes, so a sample stays valid until the next one: use the latest
+    sample before the event, up to max_delta_seconds old, else one at most a second after it.
+    """
     events_enriched = 0
     matched_guids: set[str] = set()
     inferred_max_hp: dict[str, int] = {}
@@ -963,15 +1139,12 @@ def merge_companion_acl_data(
 
         times, values = snapshots[target_guid]
         ev_ts = event.timestamp.timestamp()
-        pos = bisect.bisect_left(times, ev_ts)
+        pos = bisect.bisect_right(times, ev_ts)
         best_idx: Optional[int] = None
-        best_delta = max_delta_seconds + 1.0
-        for cand in (pos - 1, pos):
-            if 0 <= cand < len(times):
-                delta = abs(times[cand] - ev_ts)
-                if delta <= max_delta_seconds and delta < best_delta:
-                    best_delta = delta
-                    best_idx = cand
+        if pos > 0 and ev_ts - times[pos - 1] <= max_delta_seconds:
+            best_idx = pos - 1
+        elif pos < len(times) and times[pos] - ev_ts <= min(1.0, max_delta_seconds):
+            best_idx = pos
         if best_idx is None:
             continue
 
@@ -988,7 +1161,14 @@ def merge_companion_acl_data(
             events_enriched += 1
             matched_guids.add(target_guid)
 
+    sample_times = [t for times, _ in snapshots.values() for t in (times[0], times[-1])]
+    event_times = [e.timestamp for e in events if e.timestamp is not None]
     return {
+        "log_range": [str(min(event_times)), str(max(event_times))] if event_times else None,
+        "companion_range": (
+            [str(datetime.fromtimestamp(min(sample_times))), str(datetime.fromtimestamp(max(sample_times)))]
+            if sample_times else None
+        ),
         "events_enriched": events_enriched,
         "units_in_companion": len(snapshots),
         "units_matched": len(matched_guids),
@@ -1000,6 +1180,8 @@ def parse_log(
     path: Optional[Path] = None,
     normalize_names: bool = False,
     verbose_diagnostics: bool = False,
+    companion_players: Optional[dict[str, list[dict[str, Any]]]] = None,
+    companion_pets: Optional[dict[str, dict[str, str]]] = None,
 ) -> tuple[list[Event], dict[str, Any]]:
     log_path = path if path is not None else get_latest_combat_log()
     events: list[Event] = []
@@ -1110,7 +1292,9 @@ def parse_log(
         for item in grouped_changes.values()
     ]
     diagnostics["name_change_occurrences"] = sum(x["occurrence_count"] for x in diagnostics["name_changes"])
-    pet_to_owner = pass_one_build_pet_registry(events)
+    present = {guid for event in events for guid in (event.source_guid, event.dest_guid)}
+    known_owners = {pet: owner for pet, owner in (companion_pets or {}).items() if pet in present}
+    pet_to_owner = pass_one_build_pet_registry(events, known_owners)
     totem_to_owner = pass_one_build_totem_registry(events)
     combined_owner_map = {**totem_to_owner, **pet_to_owner}
     diagnostics["pet_owner_mappings"] = pet_to_owner
@@ -1127,9 +1311,10 @@ def parse_log(
         {"guid": guid, "names": sorted(pet_names_by_guid.get(guid, set()))}
         for guid in sorted(all_pet_guids - pet_to_owner.keys())
     ]
+    player_classes = infer_player_classes(events, companion_players)
     diagnostics["pet_event_rewrites"] = sum(rewrite_pet_events(event, combined_owner_map) for event in events)
-    diagnostics["proc_attribution_rewrites"] = fix_misattributed_procs(events)
-    diagnostics["inferred_player_classes"] = infer_player_classes(events)
+    diagnostics["proc_attribution_rewrites"] = fix_misattributed_procs(events, player_classes)
+    diagnostics["inferred_player_classes"] = player_classes
     diagnostics["event_types_seen"] = len(known_types)
     return events, diagnostics
 
@@ -1423,7 +1608,9 @@ def infer_encounter_group_size(events: list[Event], encounter: EncounterResult) 
 
 def build_output(events: list[Event], encounters: list[EncounterResult], purge: bool,
                  pre_pull: float, post_pull: float, difficulty: int,
-                 group_size: Optional[int]) -> tuple[list[str], dict[str, int]]:
+                 group_size: Optional[int],
+                 companion_players: Optional[dict[str, list[dict[str, Any]]]] = None) -> tuple[list[str], dict[str, int]]:
+    combatant_lines = 0
     insert_before: dict[int, list[str]] = {}
     insert_after: dict[int, list[str]] = {}
     for encounter in encounters:
@@ -1433,6 +1620,17 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
             success = 1 if encounter.completed else 0
             insert_before.setdefault(encounter.start_index, []).append(
                 format_synthetic(events[encounter.start_index].timestamp_text or encounter.start_timestamp.strftime("%m/%d %H:%M:%S.%f")[:-3], "ENCOUNTER_START", encounter, difficulty, enc_group_size))
+            if companion_players:
+                present = {
+                    guid for event in events[encounter.start_index:encounter.end_index + 1]
+                    for guid in (event.source_guid, event.dest_guid)
+                }
+                for guid in sorted(present & companion_players.keys()):
+                    payload = format_combatant_info(guid, companion_players[guid], encounter.start_timestamp)
+                    if payload is not None:
+                        insert_before[encounter.start_index].append(
+                            f"{events[encounter.start_index].timestamp_text}  {payload}\n")
+                        combatant_lines += 1
             insert_after.setdefault(encounter.end_index, []).append(
                 format_synthetic(events[encounter.end_index].timestamp_text or encounter.end_timestamp.strftime("%m/%d %H:%M:%S.%f")[:-3], "ENCOUNTER_END", encounter, difficulty, enc_group_size, success=success))
 
@@ -1468,7 +1666,8 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
         else:
             removed += 1
     return output, {"original_events_retained": retained, "original_events_removed": removed,
-                    "synthetic_encounter_starts": sum(len(v) for v in insert_before.values()),
+                    "synthetic_encounter_starts": sum(len(v) for v in insert_before.values()) - combatant_lines,
+                    "combatant_info_lines": combatant_lines,
                     "synthetic_encounter_ends": sum(len(v) for v in insert_after.values())}
 
 
@@ -1525,8 +1724,12 @@ def main() -> int:
                          help="Optional JSON mapping Player GUID or name to max HP for writing ACL currentHP/maxHP")
     parser.add_argument("--companion-data", type=Path, default=None,
                          help="Optional CrusaderLogTracker.lua SavedVariables (or JSON) to populate ACL HP & Resource graphs")
-    parser.add_argument("--companion-max-delta-seconds", type=float, default=2.0,
-                         help="Max timestamp delta (seconds) when matching companion HP/Resource snapshots (default: 2.0)")
+    parser.add_argument("--companion-max-delta-seconds", type=float, default=15.0,
+                         help="How long a companion HP/Resource sample stays valid, in seconds (default: 15)")
+    parser.add_argument("--no-companion", action="store_true",
+                         help="Ignore companion addon data even if it is found")
+    parser.add_argument("--no-combatant-info", action="store_true",
+                         help="Do not write COMBATANT_INFO (gear/talents) lines from companion data")
     parser.add_argument("--verbose-diagnostics", action="store_true",
                          help="Include full per-line number arrays in diagnostics.json")
     parser.add_argument("--write-default-definitions", type=Path,
@@ -1548,20 +1751,31 @@ def main() -> int:
     if args.player_max_hp is not None:
         player_max_hp = json.loads(args.player_max_hp.read_text(encoding="utf-8"))
 
-    client_config = load_client_config()
-    companion_path = args.companion_data
-    if companion_path is None:
-        cfg_companion = str(client_config.get("companion_data", "")).strip()
-        if cfg_companion and Path(cfg_companion).is_file():
-            companion_path = Path(cfg_companion)
-    if args.companion_data is not None and not args.companion_data.exists():
-        parser.error(f"Companion data file does not exist: {args.companion_data}")
-
+    try:
+        client_config = load_client_config()
+    except ValueError as exc:
+        parser.error(str(exc))
+    log_dir = resolve_log_dir(args.log_dir, args.wow_dir, client_config)
     resolved_input = args.input
     if resolved_input is None:
-        log_dir = resolve_log_dir(args.log_dir, args.wow_dir, client_config)
         pattern = str(client_config.get("log_pattern", LOG_PATTERN) or LOG_PATTERN)
-        resolved_input = get_latest_combat_log(log_dir=log_dir, pattern=pattern)
+        try:
+            resolved_input = get_latest_combat_log(log_dir=log_dir, pattern=pattern)
+        except FileNotFoundError as exc:
+            parser.error(str(exc))
+
+    companion_path: Optional[Path] = None
+    if not args.no_companion:
+        configured = str(client_config.get("companion_data", "")).strip()
+        companion_path = args.companion_data or (Path(configured) if configured else None)
+        if companion_path is not None and not companion_path.is_file():
+            parser.error(f"Companion data file does not exist: {companion_path}")
+        if companion_path is None:
+            companion_path = find_companion_data([resolved_input.resolve().parent, log_dir])
+    companion_players: dict[str, list[dict[str, Any]]] = {}
+    companion_pets: dict[str, dict[str, str]] = {}
+    if companion_path is not None:
+        companion_players, companion_pets = load_companion_players(companion_path)
 
     purge_enabled = not args.full
     normalize_enabled = not args.no_name_normalization
@@ -1570,6 +1784,8 @@ def main() -> int:
         path=resolved_input,
         normalize_names=normalize_enabled,
         verbose_diagnostics=args.verbose_diagnostics,
+        companion_players=companion_players,
+        companion_pets=companion_pets,
     )
     input_path = Path(diagnostics["input"])
 
@@ -1611,7 +1827,8 @@ def main() -> int:
         )
     output_lines, output_counts = build_output(
         events, encounters, purge_enabled, args.pre_pull_seconds, args.post_pull_seconds,
-        args.difficulty, args.group_size)
+        args.difficulty, args.group_size,
+        companion_players=None if args.no_combatant_info else companion_players)
 
     output_path.write_text("".join(output_lines), encoding="utf-8", newline="")
     diagnostics.update({
@@ -1650,7 +1867,20 @@ def main() -> int:
     print(f"Player-name mappings: {len(diagnostics['name_changes'])} ({diagnostics['name_change_occurrences']} occurrences)")
     print(f"Pet owner mappings: {len(diagnostics['pet_owner_mappings'])} ({diagnostics['pet_event_rewrites']} events rewritten) | Totem owner mappings: {len(diagnostics['totem_owner_mappings'])}")
     print(f"Proc attribution rewrites: {diagnostics['proc_attribution_rewrites']}")
-    if companion_summary is not None:
+    for info in diagnostics["inferred_player_classes"].values():
+        print(f"  {info['name']}: {info['spec']} {info['class']} (from {info['source']})")
+    if any(event.event_type == "ENCOUNTER_START" for event in events):
+        print("WARNING: this input already contains ENCOUNTER_START lines; use the original log, not processed output.")
+    if companion_summary is None:
+        print("Companion data: none used (HP/resource graphs and gear need CrusaderLogTracker.lua)")
+    else:
+        geared = sum(any(r["gear"] for r in records) for records in companion_players.values())
+        print(f"Companion data: {companion_path}")
+        print(f"Companion players: {len(companion_players)} known, {geared} with gear | "
+              f"COMBATANT_INFO lines: {output_counts['combatant_info_lines']}")
+        if not companion_summary["events_enriched"]:
+            print(f"WARNING: no companion sample matched the log. Log covers {companion_summary['log_range']}, "
+                  f"companion covers {companion_summary['companion_range']}")
         print(
             f"Companion ACL enriched: {companion_summary['events_enriched']} events "
             f"({companion_summary['units_matched']}/{companion_summary['units_in_companion']} units matched)"

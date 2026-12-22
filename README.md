@@ -20,12 +20,13 @@ Combat log post-processor for custom **TBC Classic 2.5.3** server logs (`WoWComb
    - Normalizes player names by stripping the server's trailing `-` (`"Name-"` → `"Name"`) while preserving double quotes.
    - Maps `Pet-` GUIDs (via summons, buffs, heals, energizes, and template IDs) and Shaman `Creature-` totems back to their owning `Player-`.
    - Re-attributes server-misattributed cross-class procs (`Lifebloom` bloom `33778` → Resto Druid; `Improved Leader of the Pack` `34299` → Feral Druid) so Warcraft Logs does not misclassify player classes/specs.
-   - Infers each player's TBC class/spec and flags any remaining cross-class anomalies in `*.diagnostics.json`.
+   - Gives area auras that the server logs as cast by whoever received them (Leader of the Pack, Moonkin Aura, Ferocious Inspiration, paladin auras, totems, Blood Pact and others) back to the real provider. If several players could be the provider, the source is blanked instead of guessed.
+   - Infers each player's TBC class/spec (from companion data when available), prints it in the console, and flags any remaining cross-class anomalies in `*.diagnostics.json`.
 
-4. **Optional Companion Addon for HP & Resource (Mana/Rage/Energy) Graphs**
-   - Includes `addon/CrusaderLogTracker/` (TBC 2.5.3) to record real raid/target HP and Mana/Rage/Energy snapshots into `SavedVariables\CrusaderLogTracker.lua`.
-   - When provided via `--companion-data` (or `config.json`), `clean_tbc_logs.py` merges real `infoGUID`, `currentHP`, `maxHP`, `resourceType`, `currentResource`, and `maxResource` into the ACL fields so Warcraft Logs renders full HP% and Resource graphs.
-   - **Completely optional**: running `clean_tbc_logs.py` without companion data works standalone.
+4. **Optional Companion Addon (HP/Resource Graphs, Classes, Gear)**
+   - `addon/CrusaderLogTracker/` records raid and target HP/resources, each player's class, talents and gear, and pet owners.
+   - The parser finds its data automatically and fills in the HP/resource fields, uses the recorded classes, and writes one `COMBATANT_INFO` line per player at each pull.
+   - **Completely optional**: without the addon, or with `--no-companion`, the parser runs standalone.
 
 ---
 
@@ -54,7 +55,7 @@ Copy `config.example.json` to `config.json` and edit your paths:
 }
 ```
 - If `log_dir` is empty, it defaults to `<wow_dir>\_classic_\Logs`.
-- If `companion_data` is empty, the parser runs standalone (no companion required).
+- If `companion_data` is empty, the parser looks for `WTF\Account\*\SavedVariables\CrusaderLogTracker.lua` next to the `Logs` folder and runs standalone if there is none.
 
 ### 3. Environment variables
 - `CRUSADER_WOW_DIR` — WoW client root (uses `<CRUSADER_WOW_DIR>\_classic_\Logs`)
@@ -71,7 +72,10 @@ python clean_tbc_logs.py
 # Preserve the full log (no purging)
 python clean_tbc_logs.py --full
 
-# Include optional companion addon SavedVariables for Warcraft Logs HP & Resource graphs
+# Companion data is picked up automatically; ignore it with
+python clean_tbc_logs.py --no-companion
+
+# Or point at a specific companion file
 python clean_tbc_logs.py --companion-data "D:\...\WTF\Account\<ACCOUNT>\SavedVariables\CrusaderLogTracker.lua"
 
 # Write output to a specific file or directory
@@ -91,7 +95,10 @@ python clean_tbc_logs.py -o "D:\ProcessedLogs"
 | `--no-self-damage-heuristics` | `False` | Disable Life Tap / SW:D / Bloodrage HP-cost heuristics |
 | `--out-of-combat-reset-seconds` | `15.0` | Reset unit HP deficit after N seconds without damage |
 | `--player-max-hp <json>` | `None` | Optional `{guid_or_name: max_hp}` JSON for ACL HP fields |
-| `--companion-data <path>` | `None` | Optional `CrusaderLogTracker.lua` (or JSON) for ACL HP & Resource graphs |
+| `--companion-data <path>` | *(auto-detected)* | Specific `CrusaderLogTracker.lua` (or JSON) to use |
+| `--companion-max-delta-seconds` | `15.0` | How long a companion HP/resource sample stays valid |
+| `--no-companion` | `False` | Ignore companion data even if it is found |
+| `--no-combatant-info` | `False` | Do not write gear/talent (`COMBATANT_INFO`) lines |
 | `--verbose-diagnostics` | `False` | Include full per-line number arrays in `diagnostics.json` |
 
 ---

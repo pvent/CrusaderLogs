@@ -5,7 +5,7 @@
     {
       "name": "Attumen the Huntsman",
       "encounter_id": 652,
-      "instance_id": 34,
+      "instance_id": 532,
       "start_targets": ["Attumen the Huntsman", "Midnight"],
       "members": ["Attumen the Huntsman", "Midnight"],
       "completion": {
@@ -16,19 +16,19 @@
     {
       "name": "Moroes",
       "encounter_id": 653,
-      "instance_id": 34,
+      "instance_id": 532,
       "members": ["Moroes"]
     },
     {
       "name": "Maiden of Virtue",
       "encounter_id": 654,
-      "instance_id": 34,
+      "instance_id": 532,
       "members": ["Maiden of Virtue"]
     },
     {
       "name": "Opera Event",
       "encounter_id": 655,
-      "instance_id": 34,
+      "instance_id": 532,
       "start_targets": [
         "Barnes", "The Big Bad Wolf", "Little Red Riding Hood",
         "Julianne", "Romulo", "Romulo and Julianne", "Dorothee", "Tito",
@@ -47,42 +47,42 @@
     {
       "name": "The Curator",
       "encounter_id": 656,
-      "instance_id": 34,
+      "instance_id": 532,
       "members": ["The Curator"]
     },
     {
       "name": "Terestian Illhoof",
       "encounter_id": 657,
-      "instance_id": 34,
+      "instance_id": 532,
       "members": ["Terestian Illhoof"]
     },
     {
       "name": "Shade of Aran",
       "encounter_id": 658,
-      "instance_id": 34,
+      "instance_id": 532,
       "members": ["Shade of Aran"]
     },
     {
       "name": "Netherspite",
       "encounter_id": 659,
-      "instance_id": 34,
+      "instance_id": 532,
       "members": ["Netherspite"]
     },
     {
       "name": "Prince Malchezaar",
-      "encounter_id": 660,
-      "instance_id": 34,
+      "encounter_id": 661,
+      "instance_id": 532,
       "members": ["Prince Malchezaar"]
     },
     {
       "name": "Nightbane",
-      "encounter_id": 661,
-      "instance_id": 34,
+      "encounter_id": 662,
+      "instance_id": 532,
       "members": ["Nightbane"]
     },
     {
       "name": "High King Maulgar",
-      "encounter_id": 646,
+      "encounter_id": 649,
       "instance_id": 565,
       "members": [
         "High King Maulgar", "Krosh Firehand", "Olm the Summoner",
@@ -91,14 +91,14 @@
     },
     {
       "name": "Gruul the Dragonkiller",
-      "encounter_id": 647,
+      "encounter_id": 650,
       "instance_id": 565,
       "members": ["Gruul the Dragonkiller"]
     },
     {
       "name": "Magtheridon",
       "encounter_id": 651,
-      "instance_id": 532,
+      "instance_id": 544,
       "start_targets": ["Magtheridon", "Hellfire Channeler"],
       "members": ["Magtheridon", "Hellfire Channeler"],
       "completion": {
@@ -153,19 +153,19 @@
     },
     {
       "name": "Void Reaver",
-      "encounter_id": 726,
+      "encounter_id": 731,
       "instance_id": 550,
       "members": ["Void Reaver"]
     },
     {
       "name": "High Astromancer Solarian",
-      "encounter_id": 727,
+      "encounter_id": 732,
       "instance_id": 550,
       "members": ["High Astromancer Solarian"]
     },
     {
       "name": "Kael'thas Sunstrider",
-      "encounter_id": 728,
+      "encounter_id": 733,
       "instance_id": 550,
       "start_targets": [
         "Kael'thas Sunstrider", "Thaladred the Darkener",
@@ -271,13 +271,13 @@
     },
     {
       "name": "Nalorakk",
-      "encounter_id": 1189,
+      "encounter_id": 1190,
       "instance_id": 568,
       "members": ["Nalorakk"]
     },
     {
       "name": "Akil'zon",
-      "encounter_id": 1190,
+      "encounter_id": 1189,
       "instance_id": 568,
       "members": ["Akil'zon"]
     },

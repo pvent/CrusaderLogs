@@ -1,21 +1,26 @@
 # CrusaderLogTracker (Optional Companion Addon)
 
-Lightweight TBC Classic 2.5.3 addon that records raid/party/target HP and primary Resource (Mana/Rage/Energy) snapshots into `SavedVariables` so `clean_tbc_logs.py` can populate Warcraft Logs ACL HP and Resource graphs.
+TBC Classic 2.5.3 addon that records what the server's combat log leaves out, so `clean_tbc_logs.py` can add it back:
 
-## Install
-1. Copy the `CrusaderLogTracker` folder into:
-   `<WoW>\_classic_\Interface\AddOns\CrusaderLogTracker`
+- HP and mana/rage/energy of the group, their pets and their targets (including bosses) while anyone in the group is in combat
+- Each player's class, race, level, talents and gear (item level, enchants, gems)
+- Which player owns each pet
+
+Stats and armor can only be read for the player running the addon.
+
+## Install or Update
+1. Copy the `CrusaderLogTracker` folder into `<WoW>\_classic_\Interface\AddOns\`, replacing any older version.
 2. Enable **CrusaderLogTracker** in the character-select AddOns menu.
-3. After a raid, `/reload` or log out so WoW flushes:
-   `<WoW>\_classic_\WTF\Account\<ACCOUNT>\SavedVariables\CrusaderLogTracker.lua`
 
-## Usage with `clean_tbc_logs.py`
-```powershell
-python clean_tbc_logs.py --companion-data "D:\...\WTF\Account\<ACCOUNT>\SavedVariables\CrusaderLogTracker.lua"
-```
-Running `clean_tbc_logs.py` **without** `--companion-data` works normally with zero dependency on this addon.
+## Each Raid
+1. Run `/clt clear` before the raid.
+2. Stand near the group out of combat. Gear and talents are read by inspecting, which needs close range.
+3. Run `/clt status` to see who is still missing.
+4. After the raid, `/reload` or log out **before** running the parser. WoW only writes addon data to disk then.
 
-## In-Game Commands
-- `/clt status` — show saved sample count and interval
-- `/clt clear` — clear saved samples before a new raid
-- `/clt interval 0.5` — adjust sampling interval in seconds (`0.1`–`5.0`, default `0.5`)
+Then run `python clean_tbc_logs.py`. The data file is found automatically, and the console shows how many events and players matched. Combat log and addon data must come from the same PC and the same raid.
+
+## Commands
+- `/clt status`: samples saved, gear captured, and who is missing
+- `/clt clear`: clear saved data
+- `/clt interval 0.5`: sampling interval in seconds (`0.1` to `5.0`, default `0.5`)
