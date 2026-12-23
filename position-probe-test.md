@@ -14,7 +14,7 @@ The probe starts recording by itself when you log in. You only play, and save at
    /posprobe status
    ```
 
-   Then walk and turn for a few seconds. It should say `Automatic: on`.
+   Then walk and turn for a few seconds. It should say `Automatic: on` and `runs` above 0.
    `CrusaderRaidTools` starts the combat log when you enter a raid.
 
 ## During the raid
@@ -37,7 +37,8 @@ The probe starts recording by itself when you log in. You only play, and save at
 
 ## After the raid
 
-1. Type `/posprobe stop`, then `/reload`.
+1. Type `/posprobe status` and check that `runs` and `boss pulls` are above 0. Then `/posprobe stop` and `/reload`.
+   Copy the files before typing any `clear`. `CrusaderPositionProbe.lua` should be far bigger than 1 KB.
 2. Collect these from the same raid:
    - `Logs/WoWCombatLog*.txt` (the raw log)
    - `WTF/Account/<ACCOUNT>/SavedVariables/CrusaderPositionProbe.lua`

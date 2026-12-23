@@ -28,10 +28,19 @@ local function database()
         db = { version = DB_VERSION }
         CrusaderPositionProbeDB = db
     end
-    for _, key in ipairs({ "runs", "moves", "cleu", "blocked", "encounters", "pulls", "buffs", "heals", "guardians", "track" }) do
+    for _, key in ipairs({ "runs", "moves", "cleu", "blocked", "encounters", "pulls", "buffs", "heals", "guardians", "track", "history" }) do
         if type(db[key]) ~= "table" then db[key] = {} end
     end
     return db
+end
+
+-- What happened to this file, so an empty one explains itself.
+local function note(what)
+    local db = database()
+    local list = db.history
+    list[#list + 1] = string.format("%s %s | %s | runs %d, pulls %d", date("%Y-%m-%d %H:%M:%S"), what,
+        tostring(UnitName("player")), #db.runs, #db.pulls)
+    while #list > 100 do table.remove(list, 1) end
 end
 
 local function after(seconds, fn)
@@ -520,10 +529,21 @@ frame:SetScript("OnEvent", function(_, event, ...)
         if cleu then onCombatEvent(CombatLogGetCurrentEventInfo()) end
     elseif event == "PLAYER_ENTERING_WORLD" then
         local db = database()
+        -- Kept in a separate file per character: says whether an earlier save should have been here.
+        local saved = CrusaderPositionProbeSaved
+        if #db.history == 0 and type(saved) == "table" and (saved.runs or 0) > 0 then
+            note("LOST earlier data, last saved " .. tostring(saved.time) .. " with " .. saved.runs .. " runs")
+            say("|cffff5555The data saved earlier is missing.|r Please tell the addon author.")
+        end
+        note("loaded")
         if db.auto == nil then db.auto = true end
         auto = db.auto
         if auto and not db.scan then scan() end
-        if auto then say("Recording. /posprobe status | stop") end
+        if auto then
+            say(string.format("Recording. Saved so far: %d runs, %d boss pulls.", #db.runs, #db.pulls))
+        else
+            say("|cffff5555Not recording.|r Type /posprobe start.")
+        end
         after(5, autoRun)
     elseif event == "PLAYER_REGEN_DISABLED" then
         after(2, autoRun)
@@ -531,6 +551,8 @@ frame:SetScript("OnEvent", function(_, event, ...)
         if auto then recordEncounter(event, ...) end
     elseif event == "PLAYER_LOGOUT" then
         stopCleu()
+        note("saved")
+        CrusaderPositionProbeSaved = { time = date("%Y-%m-%d %H:%M:%S"), runs = #database().runs }
     elseif ... == ADDON then -- blocked or forbidden action caused by this addon
         local list = database().blocked
         if #list < 50 then list[#list + 1] = event .. " " .. tostring((select(2, ...))) end
@@ -546,6 +568,7 @@ end
 local commands = {
     start = function()
         database().auto, auto = true, true
+        note("start")
         scan()
         autoRun()
         say("Automatic mode is on. Just play; /posprobe stop when finished.")
@@ -560,15 +583,22 @@ local commands = {
     stop = function()
         database().auto, auto = false, false
         stopCleu()
+        note("stop")
         say("Automatic mode is off. Type /reload to save the results.")
     end,
     all = run, move = move, cleu = startCleu, scan = scan,
     clear = function()
-        CrusaderPositionProbeDB, auto, cleu, done = nil, false, nil, {}
+        note("clear")
+        local old = database()
+        cleu, done = nil, {}
+        -- Recording goes on, and the last non-empty data is kept once in case this was a mistake.
+        CrusaderPositionProbeDB = { version = DB_VERSION, auto = old.auto, history = old.history,
+            previous = #old.runs > 0 and old or old.previous }
+        old.previous, old.history = nil, nil
         runsPer, guardianCount, working, currentBoss = {}, nil, nil, nil
         frame:UnregisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
         database()
-        say("Cleared.")
+        say(auto and "Cleared. Still recording." or "Cleared. Not recording; type /posprobe start.")
     end,
 }
 
