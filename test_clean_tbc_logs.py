@@ -422,6 +422,29 @@ class ReportedIssueTests(unittest.TestCase):
         self.assertEqual({name: found[name] for name in expected}, expected)
         self.assertEqual(len({v[0] for v in found.values()}), len(found))
 
+    def test_kaelthas_phases_stay_one_fight(self):
+        # Timings from the 23 December kill: 139 s of weapons and a 47 s break in the last phase.
+        names = {"T": (20064, "Thaladred the Darkener"), "S": (20060, "Lord Sanguinar"), "C": (20062, "Grand Astromancer Capernian"),
+                 "E": (20063, "Master Engineer Telonicus"), "K": (19622, "Kael'thas Sunstrider"), "W": (21271, "Infinity Blade")}
+        def unit(key):
+            return f'Creature-0-1-0-0-{names[key][0]}-0000000001,"{names[key][1]}",0x10a48,0x0'
+        def line(at, key, died=False):
+            stamp = f"12/23 23:{at // 60:02d}:{at % 60:02d}.000"
+            if died:
+                return f"{stamp}  UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,{unit(key)}\n"
+            return f'{stamp}  SPELL_DAMAGE,{self.PALA},"Pala",0x511,0x0,{unit(key)},1,"Hit",0x1,100,100,0,0,0,0\n'
+        hits = [(840 + i * 20, key) for i, key in enumerate("TTSSCCEEE")] + [(1030, "W"), (1115, "W")]
+        hits += [(1159 + i * 20, key) for i, key in enumerate("CTESCTES")] + [(1300 + i * 20, "K") for i in range(5)]
+        hits += [(1427 + i * 20, "K") for i in range(7)]
+        text = "".join(line(*hit) for hit in hits[:-1])
+        deaths = "".join(line(1548, key, True) for key in "TSCEK")
+        for body, status in ((text + deaths, "completed"), (text + line(1900, "T"), "wipe")):
+            events, _ = self.parse(body)
+            found = [e for e in detect_encounters(events, load_definitions(None), confirm_window=8.0) if e.encounter_id == 733]
+            self.assertEqual(found[0].status, status)
+            self.assertEqual(found[0].start_line_number, 1)
+            self.assertEqual(len(found), 1 if status == "completed" else 2)
+
     def test_broken_config_is_reported(self):
         config = self.dir / "config.json"
         config.write_text('{"wow_dir": "D:\\WoW"}', encoding="utf-8")

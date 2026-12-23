@@ -132,7 +132,7 @@ local function testEntries(sp, out)
 end
 
 local function rank(e)
-    if not e.m.online then return 4 elseif e.m.dead then return 3 elseif e.left > 0 then return 2 end
+    if not e.m.online then return 4 elseif e.m.dead and not e.sp.whenDead then return 3 elseif e.left > 0 then return 2 end
     return 1
 end
 
@@ -180,6 +180,7 @@ end
 function ns.StatusText(e)
     local time = e.left > 0 and ns.FormatTime(e.left)
     if not e.m.online then return "Offline", 0.55, 0.55, 0.55 end
+    if e.m.dead and e.sp.whenDead and not time and e.has then return "Dead, ready", 1, 0.6, 0.1 end
     if e.m.dead then return time and ("Dead " .. time) or "Dead", 0.95, 0.3, 0.3 end
     if time then return time, 1, 0.82, 0.2 end
     if e.has == nil then return "?", 0.7, 0.7, 0.7 end
@@ -275,7 +276,8 @@ local function drawRow(row, e, width)
 
     styleText(row.name, s.fontSize)
     styleText(row.status, s.fontSize)
-    row.name:SetText(e.m.name)
+    local target = s.showTargets and e.sp.showTarget and e.left > 0 and e.target
+    row.name:SetText(target and (e.m.name .. " |cffb0b8c0> " .. target .. "|r") or e.m.name)
     if s.classNames then row.name:SetTextColor(color.r, color.g, color.b) else row.name:SetTextColor(1, 1, 1) end
     local text, r, g, b = ns.StatusText(e)
     row.status:SetText(text)

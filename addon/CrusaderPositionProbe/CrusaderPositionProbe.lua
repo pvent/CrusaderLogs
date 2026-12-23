@@ -17,6 +17,11 @@ local function say(text)
     DEFAULT_CHAT_FRAME:AddMessage("|cff33ccff[PosProbe]|r " .. text)
 end
 
+-- Automatic recordings stay silent.
+local function report(label, text)
+    if not (label and (label:match("^auto") or label:match("^boss"))) then say(text) end
+end
+
 local function database()
     local db = CrusaderPositionProbeDB
     if type(db) ~= "table" or db.version ~= DB_VERSION then
@@ -248,9 +253,9 @@ local function run(label)
     local lines = {}
     for name, h in pairs(hits) do lines[#lines + 1] = name .. " " .. h.good .. "/" .. h.tried end
     table.sort(lines)
-    say(string.format("Run %d (%s) in %s, difficulty info: %s", #db.runs, record.label, env.zone, env.instanceInfo))
-    say("Units with a position: " .. table.concat(lines, ", "))
-    say("Facing: " .. (type(angle) == "number" and "works" or facing))
+    report(label, string.format("Run %d (%s) in %s, difficulty info: %s", #db.runs, record.label, env.zone, env.instanceInfo))
+    report(label, "Units with a position: " .. table.concat(lines, ", "))
+    report(label, "Facing: " .. (type(angle) == "number" and "works" or facing))
 end
 
 ---------------------------------------------------------------- does anything change while moving
@@ -273,7 +278,7 @@ end
 local function move(label)
     local db, before = database(), snapshot()
     if #db.moves >= MAX_MOVES then return end
-    say("Movement test: walk and turn for 3 seconds.")
+    report(label, "Movement test: walk and turn for 3 seconds.")
     after(3, function()
         local now, changed = snapshot(), {}
         for key, value in pairs(now) do
@@ -281,7 +286,7 @@ local function move(label)
         end
         table.sort(changed)
         db.moves[#db.moves + 1] = { label = label or "manual", zone = call(GetRealZoneText), changed = changed, last = now }
-        say("Movement test: " .. (#changed > 0 and table.concat(changed, "; ") or "nothing changed."))
+        report(label, "Movement test: " .. (#changed > 0 and table.concat(changed, "; ") or "nothing changed."))
     end)
 end
 
@@ -294,14 +299,14 @@ local function stopCleu(only)
     frame:UnregisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
     local list = database().cleu
     if #list < MAX_CLEU then list[#list + 1] = capture end
-    say(string.format("Combat events: %d seen, %d kinds, summons: %d.", capture.total, capture.kinds, capture.counts.SPELL_SUMMON or 0))
+    report(capture.label, string.format("Combat events: %d seen, %d kinds, summons: %d.", capture.total, capture.kinds, capture.counts.SPELL_SUMMON or 0))
 end
 
 local function startCleu(label)
     if cleu or #database().cleu >= MAX_CLEU then return end
     cleu = { label = label or "manual", zone = call(GetRealZoneText), total = 0, kinds = 0, counts = {}, examples = {} }
     frame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
-    say("Recording combat events for " .. CLEU_SECONDS .. " seconds.")
+    report(label, "Recording combat events for " .. CLEU_SECONDS .. " seconds.")
     local capture = cleu
     after(CLEU_SECONDS, function() stopCleu(capture) end)
 end
@@ -514,7 +519,11 @@ frame:SetScript("OnEvent", function(_, event, ...)
     if event == "COMBAT_LOG_EVENT_UNFILTERED" then
         if cleu then onCombatEvent(CombatLogGetCurrentEventInfo()) end
     elseif event == "PLAYER_ENTERING_WORLD" then
-        auto = database().auto and true or false
+        local db = database()
+        if db.auto == nil then db.auto = true end
+        auto = db.auto
+        if auto and not db.scan then scan() end
+        if auto then say("Recording. /posprobe status | stop") end
         after(5, autoRun)
     elseif event == "PLAYER_REGEN_DISABLED" then
         after(2, autoRun)

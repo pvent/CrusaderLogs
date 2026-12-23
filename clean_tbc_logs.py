@@ -1530,6 +1530,10 @@ def detect_encounters(
             for index, member in enumerate(members)
         ]
         required_keys = set(member_keys)
+        # Adds that count as boss combat but are not required to die (Kael'thas' weapons).
+        combat_members = members + definition.get("combat_targets", [])
+        # Some fights have long scripted breaks. 0 still disables wipe detection.
+        idle_limit = max(wipe_idle_seconds, float(definition.get("wipe_idle_seconds", 0))) if wipe_idle_seconds > 0 else 0.0
         completion = definition.get("completion", {})
         completion_type = completion.get("type", "all_members_dead")
         completion_groups = completion.get("any_member_groups", [])
@@ -1558,9 +1562,9 @@ def detect_encounters(
                 dead_member = get_death_member(event, members)
                 if (
                     dead_member is None
-                    and wipe_idle_seconds > 0
+                    and idle_limit > 0
                     and event.timestamp is not None
-                    and (event.timestamp - last_combat_time).total_seconds() >= wipe_idle_seconds
+                    and (event.timestamp - last_combat_time).total_seconds() >= idle_limit
                 ):
                     end_event = events[last_combat_idx]
                     assert end_event.timestamp is not None
@@ -1573,13 +1577,13 @@ def detect_encounters(
                         required_members=[member_name(m) or str(member_npc_id(m)) for m in members],
                         confirmed_deaths=list(deaths_by_member.values()),
                         seen_member_guids={k: sorted(v) for k, v in seen_guids.items()},
-                        warnings=[f"Boss combat went idle for >= {wipe_idle_seconds:.0f}s; classified as wipe."],
+                        warnings=[f"Boss combat went idle for >= {idle_limit:.0f}s; classified as wipe."],
                     ))
                     search_from = idx
                     attempt_closed = True
                     break
 
-                if event_is_hard_combat(event, members) and event.timestamp is not None:
+                if event_is_hard_combat(event, combat_members) and event.timestamp is not None:
                     last_combat_idx = idx
                     last_combat_time = event.timestamp
 

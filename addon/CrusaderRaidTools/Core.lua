@@ -52,7 +52,7 @@ end
 local function initDB()
     if type(CrusaderRaidToolsDB) ~= "table" then CrusaderRaidToolsDB = {} end
     local db = CrusaderRaidToolsDB
-    for _, field in ipairs({ "cds", "known", "log", "snapshots", "settings", "enabled", "order", "pos" }) do
+    for _, field in ipairs({ "cds", "known", "log", "snapshots", "oils", "settings", "enabled", "order", "pos" }) do
         if type(db[field]) ~= "table" then db[field] = {} end
     end
     for k, v in pairs(ns.DEFAULTS) do
@@ -92,6 +92,9 @@ local function initDB()
             if not ns.byKey[key] or cd.s + cd.d <= now or cd.s > now + 60 then spells[key] = nil end
         end
         if not next(spells) then db.cds[guid] = nil end
+    end
+    for guid, oil in pairs(db.oils) do
+        if now - oil.t > ns.OIL_SECONDS then db.oils[guid] = nil end
     end
     for guid, k in pairs(db.known) do
         for key, info in pairs(k.spells or {}) do
@@ -244,25 +247,53 @@ function ns.TalentProgress()
     return done, total
 end
 
+-- The client shows red errors ("too far away", "unknown unit") when an inspect is refused.
+-- Hide them for the moment our own request is running; nothing else is touched.
+local function muteErrors()
+    local f = UIErrorsFrame
+    if not f or not f:IsEventRegistered("UI_ERROR_MESSAGE") then return end
+    f:UnregisterEvent("UI_ERROR_MESSAGE")
+    C_Timer.After(1, function() f:RegisterEvent("UI_ERROR_MESSAGE") end)
+end
+
+-- After a refused or unanswered inspect wait 1, 2, 4 ... 16 minutes before trying that player again.
+local failures, retryAt = {}, {}
+local function inspectFailed(guid)
+    failures[guid] = math.min((failures[guid] or 0) + 1, 5)
+    retryAt[guid] = GetTime() + 60 * 2 ^ (failures[guid] - 1)
+end
+
+-- CrusaderLogTracker inspects everyone too, and we read its results. Only ask for players it already did.
+local function leaveToLogTracker(guid)
+    local db = CrusaderLogTrackerDB
+    if type(db) ~= "table" or type(db.lastInspect) ~= "table" then return false end
+    return time() - (db.lastInspect[guid] or 0) > INSPECT_REFRESH
+end
+
 local function inspectNext()
     local now = GetTime()
-    if pendingGuid and now - pendingAt < INSPECT_TIMEOUT then return end
-    pendingGuid = nil
+    if pendingGuid then
+        if now - pendingAt < INSPECT_TIMEOUT then return end
+        inspectFailed(pendingGuid)
+        pendingGuid = nil
+    end
     if InCombatLockdown() or now - lastInspectAt < INSPECT_QUIET then return end
     if InspectFrame and InspectFrame:IsShown() then return end
     local best
     for _, m in ipairs(ns.roster) do
         local k = ns.db.known[m.guid]
         local fresh = k and k.talentsAt and ns.Now() - k.talentsAt < INSPECT_REFRESH
-        if not m.isPlayer and not fresh and m.online and CanInspect(m.unit) and CheckInteractDistance(m.unit, 1)
+        if not m.isPlayer and not fresh and m.online and now >= (retryAt[m.guid] or 0)
+            and not leaveToLogTracker(m.guid) and UnitIsVisible(m.unit) and CheckInteractDistance(m.unit, 3) and CanInspect(m.unit)
             and (not best or (attemptedAt[m.guid] or 0) < (attemptedAt[best.guid] or 0)) then
             best = m
         end
     end
     if best then
         attemptedAt[best.guid] = now
-        NotifyInspect(best.unit)
         pendingGuid, pendingAt = best.guid, now
+        muteErrors()
+        NotifyInspect(best.unit)
     end
 end
 
@@ -270,8 +301,12 @@ local function onInspectReady(guid)
     guid = guid or lastInspectGuid
     if not guid or guid ~= lastInspectGuid then return end
     local m = ns.byGuid[guid]
-    if m then readTalents(guid, m.class, true) end
-    if guid == pendingGuid then pendingGuid = nil end
+    local good = m and readTalents(guid, m.class, true)
+    if good then failures[guid], retryAt[guid] = nil, nil end
+    if guid == pendingGuid then
+        if not good then inspectFailed(guid) end
+        pendingGuid = nil
+    end
 end
 
 ---------------------------------------------------------------- sync
@@ -442,8 +477,21 @@ local function onCast(guid, sp, target)
     end
 end
 
+-- Other players' weapons cannot be read, so remember who was seen applying an oil or stone.
+local function trackOil(event, srcGuid, dstGuid, spellId, enchant)
+    if event == "SPELL_CAST_SUCCESS" and ns.OILS[spellId] then
+        ns.db.oils[srcGuid] = { t = ns.Now(), id = spellId }
+    elseif event == "ENCHANT_APPLIED" and ns.byGuid[dstGuid] and type(enchant) == "string"
+        and (enchant:find("Oil") or enchant:find("Sharp") or enchant:find("Weight")) then
+        ns.db.oils[dstGuid] = { t = ns.Now(), id = ns.db.oils[dstGuid] and ns.db.oils[dstGuid].id }
+    elseif event == "ENCHANT_REMOVED" then
+        ns.db.oils[dstGuid] = nil
+    end
+end
+
 local function onCombatLog()
-    local _, event, _, srcGuid, _, _, _, _, dstName, _, _, spellId, spellName = CombatLogGetCurrentEventInfo()
+    local _, event, _, srcGuid, _, _, _, dstGuid, dstName, _, _, spellId, spellName = CombatLogGetCurrentEventInfo()
+    trackOil(event, srcGuid, dstGuid, spellId, spellId)
     if event ~= "SPELL_CAST_SUCCESS" and event ~= "SPELL_RESURRECT" then return end
     local sp = ns.byId[spellId] or ns.byName[spellName]
     if not sp or (event == "SPELL_RESURRECT" and sp.key ~= "REB") then return end
@@ -514,6 +562,12 @@ local handlers = {
         if prefix == PREFIX then onAddonMessage(msg, sender) end
     end,
     PLAYER_REGEN_DISABLED = function() C_Timer.After(2, snapshotPull) end,
+    UI_ERROR_MESSAGE = function()
+        if pendingGuid and GetTime() - pendingAt < 1 then
+            inspectFailed(pendingGuid)
+            pendingGuid = nil
+        end
+    end,
     READY_CHECK = function()
         if ns.set.readyCheck then ns.ShowReadiness(true) end
     end,

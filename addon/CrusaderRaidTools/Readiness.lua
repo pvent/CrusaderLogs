@@ -2,10 +2,11 @@
 local _, ns = ...
 
 local ROW, ICON = 20, 16
-local COLUMNS = { { key = "food", label = "Food" }, { key = "flask", label = "Flask or elixirs" } }
+local COLUMNS = { { key = "food" }, { key = "flask" }, { key = "oil" } }
 for _, buff in ipairs(ns.RAID_BUFFS) do COLUMNS[#COLUMNS + 1] = buff end
+local BLESS_ICON, BLESS_W = 13, #ns.BLESSINGS * 14 + 28
 
-local sets
+local sets, blessingOf, blessingIcon
 local function buildSets()
     local function make(ids)
         local t = {}
@@ -19,11 +20,33 @@ local function buildSets()
     sets = { food = make(ns.FOOD), flask = make(ns.FLASKS), battle = make(ns.BATTLE), guardian = make(ns.GUARDIAN) }
     sets.food["Well Fed"] = true
     for _, buff in ipairs(ns.RAID_BUFFS) do sets[buff.key] = make(buff.ids) end
+    blessingOf, blessingIcon = {}, {}
+    for slot, ids in ipairs(ns.BLESSINGS) do
+        for key in pairs(make(ids)) do blessingOf[key] = slot end
+        blessingIcon[slot] = select(3, GetSpellInfo(ids[1]))
+    end
+end
+
+-- Own weapon is read directly. For others: "ok" when we saw it applied, otherwise unknown.
+local function checkOil(m, r)
+    if not ns.set.trackOils then return end
+    if m.isPlayer then
+        local has, ms = GetWeaponEnchantInfo()
+        r.oil, r.left.oil = has and "ok" or "missing", has and ms and ms / 1000 or nil
+        return
+    end
+    local oil = ns.db.oils[m.guid]
+    local left = oil and oil.t + ns.OIL_SECONDS - ns.Now() or 0
+    if left > 0 then
+        r.oil, r.left.oil, r.icon.oil = "ok", left, oil.id and select(3, GetSpellInfo(oil.id)) or nil
+    else
+        r.oil = "unknown"
+    end
 end
 
 -- result[column] = "ok" | "partial" | "missing" | nil (not expected), plus icons and minutes left.
 local function checkMember(m, expected)
-    local r = { m = m, icon = {}, left = {} }
+    local r = { m = m, icon = {}, left = {}, blessings = {}, blessCount = 0 }
     if not m.online then r.skip = "Offline" return r end
     if m.dead then r.skip = "Dead" return r end
     if not m.isPlayer and not UnitIsVisible(m.unit) then r.skip = "Too far away" return r end
@@ -31,6 +54,8 @@ local function checkMember(m, expected)
     for i = 1, 40 do
         local name, icon, _, _, _, expires, _, _, _, id = UnitBuff(m.unit, i)
         if not name then break end
+        local slot = blessingOf[id] or blessingOf[name]
+        if slot and not r.blessings[slot] then r.blessings[slot], r.blessCount = true, r.blessCount + 1 end
         for key, set in pairs(sets) do
             if set[id] or set[name] then
                 found[key] = true
@@ -56,13 +81,18 @@ local function checkMember(m, expected)
             r[buff.key] = "missing"
         end
     end
+    -- One blessing per paladin is the most a player can have.
+    r.blessMax = math.min(expected.paladins, #ns.BLESSINGS)
+    if r.bless == "ok" and r.blessCount < r.blessMax then r.bless = "partial" end
+    checkOil(m, r)
     return r
 end
 
 function ns.CheckReadiness()
     if not sets then buildSets() end
-    local expected, results = {}, {}
+    local expected, results = { paladins = 0 }, {}
     for _, m in ipairs(ns.roster) do
+        if m.class == "PALADIN" and m.online then expected.paladins = expected.paladins + 1 end
         for _, buff in ipairs(ns.RAID_BUFFS) do
             if m.class == buff.provider and m.online and (not buff.probe or ns.Has(m, ns.SPIRIT_PROBE)) then
                 expected[buff.key] = true
@@ -75,6 +105,15 @@ function ns.CheckReadiness()
         return a.m.name < b.m.name
     end)
     return results
+end
+
+-- Is this player missing something our own class can give?
+local function missingMine(r)
+    local _, class = UnitClass("player")
+    for _, buff in ipairs(ns.RAID_BUFFS) do
+        if buff.provider == class and (r[buff.key] == "missing" or r[buff.key] == "partial") then return true end
+    end
+    return false
 end
 
 -- One or more lines per problem, each short enough for chat.
@@ -136,11 +175,13 @@ end
 
 local win
 local rows = {}
-local NAME_W, COL_W = 120, 46
+local NAME_W, COL_W = 110, 42
+local function columnX(c) return NAME_W + (c - 1) * COL_W end -- blessings are last and wider
+local TOTAL_W = columnX(#COLUMNS) + BLESS_W
 
 local function newRow(i)
     local row = CreateFrame("Frame", nil, win)
-    row:SetSize(NAME_W + #COLUMNS * COL_W, ROW)
+    row:SetSize(TOTAL_W, ROW)
     row:SetPoint("TOPLEFT", 10, -52 - (i - 1) * ROW)
     row.bg = ns.Fill(row, "BACKGROUND", 1, 1, 1, i % 2 == 0 and 0.04 or 0)
     row.bg:SetAllPoints()
@@ -155,16 +196,44 @@ local function newRow(i)
         local cell = {}
         cell.icon = row:CreateTexture(nil, "ARTWORK")
         cell.icon:SetSize(ICON, ICON)
-        cell.icon:SetPoint("LEFT", NAME_W + (c - 1) * COL_W, 0)
+        cell.icon:SetPoint("LEFT", columnX(c), 0)
         cell.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
         cell.text = ns.Text(row, 10)
         cell.text:SetPoint("LEFT", cell.icon, "RIGHT", 2, 0)
         row.cells[c] = cell
     end
+    row.bless = {}
+    for slot in ipairs(ns.BLESSINGS) do
+        local icon = row:CreateTexture(nil, "ARTWORK")
+        icon:SetSize(BLESS_ICON, BLESS_ICON)
+        icon:SetPoint("LEFT", columnX(#COLUMNS) + (slot - 1) * (BLESS_ICON + 1), 0)
+        icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+        row.bless[slot] = icon
+    end
+    row.blessText = ns.Text(row, 10)
+    row.blessText:SetPoint("LEFT", columnX(#COLUMNS) + #ns.BLESSINGS * (BLESS_ICON + 1) + 3, 0)
     return row
 end
 
+-- All blessings side by side: bright = has it, faded = does not, then "has/possible".
+local function drawBlessings(row, r)
+    local show = r.bless ~= nil
+    for slot, icon in ipairs(row.bless) do
+        icon:SetShown(show)
+        icon:SetTexture(blessingIcon[slot])
+        icon:SetDesaturated(not r.blessings[slot])
+        icon:SetAlpha(r.blessings[slot] and 1 or 0.25)
+    end
+    local color = r.bless == "missing" and "fff24d4d" or r.bless == "partial" and "ffffd133" or "ff19ff19"
+    row.blessText:SetText(show and string.format("|c%s%d/%d|r", color, r.blessCount, math.max(r.blessMax, r.blessCount)) or "")
+end
+
 local function drawCell(cell, state, icon, left)
+    if state == "unknown" then
+        cell.icon:Hide()
+        cell.text:SetText("|cff808080?|r")
+        return
+    end
     if state == "missing" then
         cell.icon:SetTexture("Interface\\RaidFrame\\ReadyCheck-NotReady")
     elseif state then
@@ -181,25 +250,34 @@ local function drawCell(cell, state, icon, left)
 end
 
 local function createWindow()
-    win = ns.Window("CrusaderRaidToolsReadiness", "Raid check", NAME_W + #COLUMNS * COL_W + 20, 200)
+    win = ns.Window("CrusaderRaidToolsReadiness", "Raid check", TOTAL_W + 20, 200)
     ns.RestorePosition(win, "CrusaderRaidToolsReadiness", "CENTER", 0, 60)
     for c, col in ipairs(COLUMNS) do
         local fs = ns.Text(win, 10)
-        fs:SetPoint("TOPLEFT", 10 + NAME_W + (c - 1) * COL_W, -34)
+        fs:SetPoint("TOPLEFT", 10 + columnX(c), -34)
         fs:SetTextColor(0.6, 0.7, 0.8)
-        fs:SetText(({ food = "Food", flask = "Flask", fort = "Fort", motw = "MotW", int = "Int", spirit = "Spirit", bless = "Bless" })[col.key])
+        fs:SetText(({ food = "Food", flask = "Flask", oil = "Oil", fort = "Fort", motw = "MotW", int = "Int", spirit = "Spirit", bless = "Blessings" })[col.key])
     end
     win.post = ns.TextButton(win, "Post to group", 100, ns.PostReadiness)
     win.post:SetPoint("BOTTOMLEFT", 10, 8)
     win.whisper = ns.TextButton(win, "Whisper missing", 110, whisperMissing)
     win.whisper:SetPoint("LEFT", win.post, "RIGHT", 6, 0)
+    win.mine = ns.TextButton(win, "", 100, function()
+        ns.set.onlyMine = not ns.set.onlyMine
+        ns.RefreshReadiness()
+    end)
+    win.mine:SetPoint("LEFT", win.whisper, "RIGHT", 6, 0)
     win.summary = ns.Text(win, 11, "RIGHT")
     win.summary:SetPoint("BOTTOMRIGHT", -10, 12)
 end
 
 function ns.RefreshReadiness()
     if not win or not win:IsShown() then return end
-    local results, ready, checked = ns.CheckReadiness(), 0, 0
+    local all, ready, checked, results = ns.CheckReadiness(), 0, 0, {}
+    for _, r in ipairs(all) do
+        if not ns.set.onlyMine or missingMine(r) then results[#results + 1] = r end
+    end
+    win.mine.text:SetText(ns.set.onlyMine and "Show everyone" or "Only my buffs")
     for i, r in ipairs(results) do
         rows[i] = rows[i] or newRow(i)
         local row, ok = rows[i], not r.skip
@@ -210,7 +288,12 @@ function ns.RefreshReadiness()
         for c, col in ipairs(COLUMNS) do
             local state = r[col.key]
             if state == "missing" or state == "partial" then ok = false end
-            drawCell(row.cells[c], state, r.icon[col.key], r.left[col.key])
+            if col.key == "bless" then
+                drawCell(row.cells[c], nil)
+                drawBlessings(row, r)
+            else
+                drawCell(row.cells[c], state, r.icon[col.key], r.left[col.key])
+            end
         end
         if not r.skip then checked = checked + 1 end
         if ok then ready = ready + 1 end
@@ -218,7 +301,7 @@ function ns.RefreshReadiness()
     end
     for i = #results + 1, #rows do rows[i]:Hide() end
     win:SetHeight(52 + #results * ROW + 38)
-    win.summary:SetText(string.format("%d of %d ready", ready, checked))
+    win.summary:SetText(ns.set.onlyMine and (#results .. " need your buff") or string.format("%d of %d ready", ready, checked))
 end
 
 function ns.ShowReadiness(keepOpen)

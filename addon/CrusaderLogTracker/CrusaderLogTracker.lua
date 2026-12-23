@@ -17,7 +17,7 @@ local MAX_SAMPLES = 1000000
 local MAX_PLAYER_RECORDS = 5000
 local INSPECT_DELAY = 2      -- seconds between inspect requests
 local INSPECT_TIMEOUT = 5
-local INSPECT_REFRESH = 600  -- re-inspect a player after this many seconds
+local INSPECT_REFRESH = 1800 -- re-inspect a player after this many seconds
 local INSPECT_MIN_SLOTS = 14 -- retry if fewer slots loaded (unless max retries hit)
 local INSPECT_MAX_RETRIES = 4
 
@@ -238,10 +238,27 @@ local function inspectWindowOpen()
     return InspectFrame and InspectFrame:IsShown()
 end
 
+-- The client shows red errors ("too far away", "unknown unit") when an inspect is refused.
+-- Hide them for the moment our own request is running; nothing else is touched.
+local function muteErrors()
+    local f = UIErrorsFrame
+    if not f or not f:IsEventRegistered("UI_ERROR_MESSAGE") then return end
+    f:UnregisterEvent("UI_ERROR_MESSAGE")
+    C_Timer.After(1, function() f:RegisterEvent("UI_ERROR_MESSAGE") end)
+end
+
+-- After a refused or unanswered inspect wait 1, 2, 4 ... 16 minutes before trying that player again.
+local failures, retryAt = {}, {}
+local function inspectFailed(guid)
+    failures[guid] = math.min((failures[guid] or 0) + 1, 5)
+    retryAt[guid] = GetTime() + 60 * 2 ^ (failures[guid] - 1)
+end
+
 local function inspectNext()
     local now, wallNow = GetTime(), time()
     if pendingGuid then
         if now - pendingSince < INSPECT_TIMEOUT then return end
+        inspectFailed(pendingGuid)
         pendingGuid = nil
     end
     if inspectWindowOpen() or InCombatLockdown() then return end
@@ -253,13 +270,15 @@ local function inspectNext()
         local guid = UnitGUID(unit)
         if inspectedAt[guid] and now - inspectedAt[guid] < INSPECT_REFRESH then return end
         if savedInspect[guid] and wallNow - savedInspect[guid] < INSPECT_REFRESH then return end
-        if not CheckInteractDistance(unit, 1) or not CanInspect(unit) then return end
+        if retryAt[guid] and now < retryAt[guid] then return end
+        if not UnitIsVisible(unit) or not CheckInteractDistance(unit, 3) or not CanInspect(unit) then return end
         local attempt = attemptedAt[guid] or 0
         if not best or attempt < bestAttempt then best, bestGuid, bestAttempt = unit, guid, attempt end
     end)
     if best then
         pendingGuid, pendingUnit, pendingSince = bestGuid, best, now
         attemptedAt[bestGuid] = now
+        muteErrors()
         NotifyInspect(best)
     end
 end
@@ -267,6 +286,7 @@ end
 local function onInspectReady(guid)
     if not pendingGuid or (guid and guid ~= pendingGuid) then return end
     if UnitGUID(pendingUnit) == pendingGuid then
+        failures[pendingGuid], retryAt[pendingGuid] = nil, nil
         local hasGear, complete = recordPlayer(pendingUnit, true, true)
         local retries = (inspectRetries[pendingGuid] or 0) + 1
         if complete or (hasGear and retries >= INSPECT_MAX_RETRIES) then
@@ -277,10 +297,14 @@ local function onInspectReady(guid)
             end
         else
             inspectRetries[pendingGuid] = retries
+            retryAt[pendingGuid] = GetTime() + 10 -- item data still loading
         end
     end
     pendingGuid = nil
-    if ClearInspectPlayer and not inspectWindowOpen() then ClearInspectPlayer() end
+    -- Give other addons a moment to read the same inspect.
+    C_Timer.After(0.5, function()
+        if ClearInspectPlayer and not pendingGuid and not inspectWindowOpen() then ClearInspectPlayer() end
+    end)
 end
 
 local function setTracking(active)
@@ -298,7 +322,7 @@ local function setTracking(active)
 end
 
 for _, event in ipairs({ "ADDON_LOADED", "PLAYER_REGEN_DISABLED", "PLAYER_LOGOUT",
-    "INSPECT_READY", "INSPECT_TALENT_READY", "COMBAT_LOG_EVENT_UNFILTERED" }) do
+    "INSPECT_READY", "INSPECT_TALENT_READY", "UI_ERROR_MESSAGE", "COMBAT_LOG_EVENT_UNFILTERED" }) do
     pcall(frame.RegisterEvent, frame, event) -- event names differ between client builds
 end
 
@@ -315,6 +339,11 @@ frame:SetScript("OnEvent", function(_, event, arg1)
         flush()
     elseif event == "INSPECT_READY" then
         onInspectReady(arg1)
+    elseif event == "UI_ERROR_MESSAGE" then
+        if pendingGuid and GetTime() - pendingSince < 1 then
+            inspectFailed(pendingGuid)
+            pendingGuid = nil
+        end
     elseif event == "INSPECT_TALENT_READY" then
         onInspectReady(nil)
     elseif event == "COMBAT_LOG_EVENT_UNFILTERED" and CombatLogGetCurrentEventInfo then

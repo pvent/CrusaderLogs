@@ -1,6 +1,6 @@
 # Raid night test
 
-The probe records by itself. You only start it, play, and save at the end.
+The probe starts recording by itself when you log in. You only play, and save at the end.
 
 ## Before the raid
 
@@ -11,11 +11,11 @@ The probe records by itself. You only start it, play, and save at the end.
 4. Outside the raid, near another player, type:
 
    ```
-   /combatlog
-   /posprobe start
+   /posprobe status
    ```
 
-   Then walk and turn for a few seconds. If it says combat logging is off, type `/combatlog` again.
+   Then walk and turn for a few seconds. It should say `Automatic: on`.
+   `CrusaderRaidTools` starts the combat log when you enter a raid.
 
 ## During the raid
 

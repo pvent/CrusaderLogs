@@ -165,6 +165,14 @@
     },
     {
       "name": "Kael'thas Sunstrider",
+      "wipe_idle_seconds": 180,
+      "combat_targets": [
+        {"npc_id": 21268, "name": "Netherstrand Longbow"}, {"npc_id": 21269, "name": "Devastation"},
+        {"npc_id": 21270, "name": "Cosmic Infuser"}, {"npc_id": 21271, "name": "Infinity Blade"},
+        {"npc_id": 21272, "name": "Warp Slicer"}, {"npc_id": 21273, "name": "Phaseshift Bulwark"},
+        {"npc_id": 21274, "name": "Staff of Disintegration"},
+        {"npc_id": 21362, "name": "Phoenix"}, {"npc_id": 21364, "name": "Phoenix Egg"}
+      ],
       "encounter_id": 733,
       "instance_id": 550,
       "start_targets": [

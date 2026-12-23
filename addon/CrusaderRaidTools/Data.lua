@@ -6,12 +6,14 @@ local _, ns = ...
 -- create        : spells that prove a Warlock can make the item.
 -- cd            : fallback; the client's own base cooldown is preferred when it reports one.
 ns.SPELLS = {
-    { key = "INN", name = "Innervate", ids = { 29166 }, class = "DRUID", level = 40, cd = 360, on = true },
+    { key = "INN", name = "Innervate", ids = { 29166 }, class = "DRUID", level = 40, cd = 360, on = true, showTarget = true },
     { key = "REB", name = "Rebirth", ids = { 26994, 20748, 20747, 20742, 20739, 20484 }, class = "DRUID", level = 20, cd = 1200, on = true },
     { key = "SS", name = "Soulstone", ids = { 27239, 20765, 20764, 20763, 20762, 20707 }, class = "WARLOCK", level = 18, cd = 1800, on = true,
-      item = true, create = { 27238, 20757, 20756, 20755, 20752, 693 } },
+      showTarget = true, item = true, create = { 27238, 20757, 20756, 20755, 20752, 693 } },
     { key = "BL", name = "Bloodlust", ids = { 2825 }, class = "SHAMAN", level = 70, cd = 600, on = true, faction = "Horde" },
     { key = "HERO", name = "Heroism", ids = { 32182 }, class = "SHAMAN", level = 70, cd = 600, on = true, faction = "Alliance" },
+    { key = "ANKH", name = "Reincarnation", ids = { 20608, 21169 }, class = "SHAMAN", level = 30, cd = 3600, on = true, whenDead = true,
+      mod = { name = "Improved Reincarnation", 600, 1200 } },
     { key = "MT", name = "Mana Tide Totem", ids = { 16190 }, class = "SHAMAN", level = 40, cd = 300, on = true, talent = true },
     { key = "PS", name = "Pain Suppression", ids = { 33206 }, class = "PRIEST", level = 50, cd = 120, on = true, talent = true },
     { key = "PI", name = "Power Infusion", ids = { 10060 }, class = "PRIEST", level = 40, cd = 180, on = true, talent = true },
@@ -40,6 +42,14 @@ ns.BATTLE = { 11390, 11406, 11474, 17538, 17539, 26276, 28490, 28491, 28493, 284
 ns.GUARDIAN = { 3593, 11348, 11371, 11396, 24363, 28502, 28509, 28514, 39625, 39626, 39627, 39628 }
 ns.FOOD = { 19705 }
 
+-- One slot per blessing: single and greater version share it.
+ns.BLESSINGS = { { 20217, 25898 }, { 19740, 25782 }, { 19742, 25894 }, { 1038, 25895 }, { 19977, 25890 }, { 20911, 25899 } }
+
+-- Spells cast when a weapon oil is applied; they last an hour.
+ns.OIL_SECONDS = 3600
+ns.OILS = { [25117] = true, [25118] = true, [25119] = true, [25120] = true, [25121] = true, [25122] = true, [25123] = true,
+    [28013] = true, [28017] = true, [28898] = true }
+
 -- provider: the buff is only expected when that class is in the group.
 ns.RAID_BUFFS = {
     { key = "fort", label = "Fortitude", provider = "PRIEST", ids = { 1243, 21562 } },
@@ -58,7 +68,7 @@ ns.DEFAULTS = {
     bgAlpha = 0.35, rowAlpha = 0.45, barAlpha = 0.55,
     showTitle = true, groupHeaders = false, growUp = false, classNames = true, showBars = true,
     showUnknown = false, hideReady = false, hideOffline = false, readyFirst = true,
-    readyText = "Ready", announceCasts = "off", readyCheck = true, autoCombatLog = true, minimap = true, minimapAngle = 210,
+    readyText = "Ready", announceCasts = "off", readyCheck = true, autoCombatLog = true, showTargets = true, trackOils = true, onlyMine = false, minimap = true, minimapAngle = 210,
 }
 
 ns.FONTS = {
