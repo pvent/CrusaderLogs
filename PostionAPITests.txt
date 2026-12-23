@@ -1,0 +1,82 @@
+1st macro:
+targeted Bloodwarder Vindicator in tempest keep
+
+[14:05:45] player true nil nil nil 550
+[14:05:45] raid1 true nil nil nil 550
+[14:05:45] raid2 true -698 2718 0 530
+[14:05:45] target true nil nil nil 550
+
+2nd:
+[14:06:50] map 334 nil
+[14:06:50] facing
+
+3rd:
+14:06:50] map 334 nil
+[14:06:50] facing
+[14:07:04] BuffFrame_UpdatePositions
+[14:07:04] GetRaidProfileSavedPosition
+[14:07:04] UnitDistanceSquared
+[14:07:04] UIParent_ManageFramePositions
+[14:07:04] GetNumBattlefieldFlagPositions
+[14:07:04] CalculateStringEditDistance
+[14:07:04] FCF_FlagMinimizedPositionReset
+[14:07:04] UIParent_ManageFramePositions
+[14:07:04] GetNumBattlefieldFlagPositions
+[14:07:04] CalculateStringEditDistance
+[14:07:04] FCF_FlagMinimizedPositionReset
+[14:07:04] FCF_UpdateDockPosition
+[14:07:04] TargetFrame_UpdateAuraPositions
+[14:07:04] UnitPosition
+[14:07:04] GetScaledCursorPosition
+[14:07:04] Target_Spellbar_AdjustPosition
+[14:07:04] UIParent_ManageFramePosition
+[14:07:04] FCF_SavePositionAndDimensions
+[14:07:04] Nameplate_CastBar_AdjustPosition
+[14:07:04] FCF_SavePositionAndDimensions
+[14:07:04] Nameplate_CastBar_AdjustPosition
+[14:07:04] SetChatWindowSavedPosition
+[14:07:04] FCFDockScrollFrame_GetScrollDistanceNeeded
+[14:07:04] GetCursorPosition
+[14:07:04] TargetFrame_ResetUserPlacedPosition
+[14:07:04] ClosestGameObjectPosition
+[14:07:04] CompactRaidFrameManager_ResizeFrame_LoadPosition
+[14:07:04] AchievementAlertFrame_PositionAlertFrame
+[14:07:04] FCF_RestorePositionAndDimensions
+[14:07:04] GetBattlefieldFlagPosition
+[14:07:04] CompactRaidFrameManager_ResetContainerPosition
+[14:07:04] CompactRaidFrameManager_ResizeFrame_LoadPosition
+[14:07:04] AchievementAlertFrame_PositionAlertFrame
+[14:07:04] FCF_RestorePositionAndDimensions
+[14:07:04] GetBattlefieldFlagPosition
+[14:07:04] CompactRaidFrameManager_ResetContainerPosition
+[14:07:04] CompactUnitFrame_UpdateDistance
+[14:07:04] OpenMailFrame_UpdateButtonPositions
+[14:07:04] SquaredDistanceBetweenPoints
+[14:07:04] PetActionBar_UpdatePositionValues
+[14:07:04] CalculateDistanceSq
+[14:07:04] StaticPopup_SetUpPosition
+[14:07:04] GetChatWindowSavedPosition
+[14:07:04] CompactUnitFrame_UpdateDistance
+[14:07:04] OpenMailFrame_UpdateButtonPositions
+[14:07:04] SquaredDistanceBetweenPoints
+[14:07:04] PetActionBar_UpdatePositionValues
+[14:07:04] CalculateDistanceSq
+[14:07:04] StaticPopup_SetUpPosition
+[14:07:04] GetChatWindowSavedPosition
+[14:07:04] TaxiNodePosition
+[14:07:04] PlayerFrame_ResetUserPlacedPosition
+[14:07:04] SetRaidProfileSavedPosition
+[14:07:04] CheckInteractDistance
+[14:07:04] UpdateUIPanelPositions
+[14:07:04] PlayerFrame_ResetUserPlacedPosition
+[14:07:04] SetRaidProfileSavedPosition
+[14:07:04] CheckInteractDistance
+[14:07:04] UpdateUIPanelPositions
+[14:07:04] ClosestUnitPosition
+[14:07:04] PlayerFrame_ResetPosition
+[14:07:04] CalculateDistance
+[14:07:04] CompactRaidFrameManager_ResizeFrame_SavePosition
+[14:07:04] FCF_SetTabPosition
+[14:07:04] ValidateFramePosition
+[14:07:04] UIParent_UpdateTopFramePositions
+[14:07:32] Bloodwarder Legionnaire yells: We stand ready to defend the Eye!
