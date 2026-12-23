@@ -1,0 +1,17 @@
+im getting spammed with too many msgs about too far away, target unknown and so on this has to stop whatever is causing this 
+
+on the raid check part, blessings should be split into all of them, could be grped tighter and show how many are possible to be done 
+option to track weapon oils would be nice addition
+
+give option to left click on the name of person missing the buff to cast the one i can, if its only one that should work on the name or on the X in the missing buff slot, on the paladins it could be more responsive 
+
+another new functionality to add tracker on who breaks cc like sheep?
+also adding option to auto mark each pack on the raids? that woudl be nice 
+
+does the same addon with cooldown manager auto start combat logs? - adding both makes it unclear, adding option to start it within it would be nice, also some additional options to auto invite raid members, promote the guild members to assist form x rank and so on would be nice, lots of it functionality would be from the old excorcus raid tools but not all of them 
+
+annkh is missing from cd tracking 
+
+some option to just see who is missing buff that i can cast would be even better?
+
+would be nice to see who the soulstone was used on
