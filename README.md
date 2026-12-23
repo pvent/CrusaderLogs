@@ -2,6 +2,8 @@
 
 Combat log post-processor for custom **TBC Classic 2.5.3** server logs (`WoWCombatLog-*.txt`), preparing them for clean upload and analysis on **Warcraft Logs**.
 
+**Testing the addons? Start with [`NEXT-STEPS.md`](NEXT-STEPS.md).**
+
 ## What It Does
 
 1. **Encounter & Wipe Reconstruction**
