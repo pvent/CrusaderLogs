@@ -1,8 +1,8 @@
 ## Interface: 20503
 ## Title: CrusaderPositionProbe
-## Notes: Probes position, distance, range, and map APIs on the 2.5.3 client and saves results to SavedVariables.
+## Notes: Records position, range, buff, heal and boss data for improving the log parser and addons.
 ## Author: pvent
-## Version: 1.0.0
+## Version: 1.1.0
 ## SavedVariables: CrusaderPositionProbeDB
 
 CrusaderPositionProbe.lua

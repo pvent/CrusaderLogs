@@ -1,15 +1,36 @@
 # CrusaderRaidTools
 
-Standalone Raid Leader helper addon for TBC Classic 2.5.3.
+Raid cooldown tracker and food/flask/buff check for the TBC 2.5.3 client. It works on its own;
+the log parser does not need it.
 
-## Features
+## What it does
 
-- **Crash & `/reload`-safe Raid Cooldowns:** tracks Innervate, Rebirth, Soulstone, Bloodlust/Heroism, Mana Tide, Shield Wall, Last Stand, Challenging Shout, Misdirection, Fear Ward, Pain Suppression, Divine Intervention, and BoP. Cast timestamps use wall-clock `time()` in `CrusaderRaidToolsDB`, so timers survive `/reload` and disconnects.
-- **Clear status highlighting:** Ready (green), On CD (yellow countdown), Owner Dead (red), Offline (grey).
-- **Officer / Raid sync:** broadcasts casts over addon channel `CRT1` so raiders/officers stay in sync.
-- **Food, Flask & Raid Buffs audit:** `/crt check` (local chat) or `/crt check raid` (posts to raid chat).
-- **Pull snapshots:** automatically records missing food/flasks at boss pull; review with `/crt history`.
+- **Cooldown tracker** with spell icons for 18 raid cooldowns (Innervate, Rebirth, Soulstone,
+  Bloodlust/Heroism, Mana Tide, Pain Suppression, Power Infusion, Shield Wall and more).
+  Ready is green, on cooldown is yellow with a timer, dead is red, offline is grey.
+- **Only spells a player really has.** Talent spells appear after the player was inspected (close by,
+  out of combat), used the spell, or runs this addon too.
+- **Raid check** for food, flask or elixirs and raid buffs. It opens on a ready check.
+- **Sync** between everyone who runs the addon, so late joiners get running cooldowns.
+- **Boss pull history** of who was missing consumables or buffs.
+- Options for size, font, texture, colours, order and visibility. Test mode shows made-up players.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `/crt` | Options |
+| `/crt show`, `/crt lock`, `/crt test` | Show or hide, lock, test mode |
+| `/crt check`, `/crt check raid` | Raid check window, or post it to the group |
+| `/crt log`, `/crt history` | Recent tracked casts, saved boss pulls |
+| `/crt sync` | Ask the group for cooldowns |
+| `/crt clear`, `/crt reset` | Clear tracked data, reset settings |
+
+## Saved data
+
+Cooldowns survive `/reload` and logging out. WoW only writes saved data at those moments, so **a game
+crash loses anything newer**. After a crash the addon asks other users in the group for running cooldowns.
 
 ## Install
 
-Copy `addon/CrusaderRaidTools` into `<WoW>/_classic_/Interface/AddOns/CrusaderRaidTools`.
+Copy `addon/CrusaderRaidTools` to `Interface/AddOns/CrusaderRaidTools` in the folder of your client.

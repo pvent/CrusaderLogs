@@ -1,62 +1,73 @@
-# Position Probe Test Instructions (`CrusaderPositionProbe`)
+# Raid night test
 
-This standalone addon tests every plausible client-side position, facing, speed, distance, range, map, and live-CLEU API on the custom 2.5.3 client and saves all results to `SavedVariables` so you don't have to copy chat output.
+The probe records by itself. You only start it, play, and save at the end.
 
-## 1. Install
-Copy the folder:
-```
-addon/CrusaderPositionProbe
-```
-into your WoW client's:
-```
-Interface\AddOns\CrusaderPositionProbe
-```
-Restart WoW (or `/reload` if already copied before launch) and make sure **CrusaderPositionProbe** is enabled in the AddOns list.
+## Before the raid
 
-## 2. Run the Tests
+1. Get the latest version of the branch, including the parser. The previous parser version crashed with companion data.
+2. Copy these three folders from `addon/` into your client's `Interface/AddOns/`, replacing the old ones:
+   `CrusaderPositionProbe`, `CrusaderLogTracker`, `CrusaderRaidTools`.
+3. Start the game and type `/clt clear` if your old companion data is already processed.
+4. Outside the raid, near another player, type:
 
-### A. One-time API surface scan (anywhere)
-Scans `_G` and all `C_*` namespaces for any position, map, coordinate, distance, range, or custom server/client functions:
+   ```
+   /combatlog
+   /posprobe start
+   ```
+
+   Then walk and turn for a few seconds. If it says combat logging is off, type `/combatlog` again.
+
+## During the raid
+
+- Just play. `/posprobe status` shows whether it is recording.
+- Turn enemy nameplates on (`V`). Friendly ones too if you can: they help find who owns guardians.
+- **Look once inside the raid:** open the world map. Do you see dots for other raid members?
+  Also check the minimap. Write down yes or no.
+- Type `/reload` in a break, for example after every second boss. The game saves addon data only on
+  `/reload` or logout, so a crash loses everything since the last one.
+- If you get errors or stutter, type `/posprobe stop`.
+
+### CrusaderRaidTools, when there is time
+
+- Do the right players show up for each spell? Talent spells need the player close by, out of combat.
+- Does a used cooldown count down, and continue after `/reload`?
+- Does a dead player show red?
+- With a second person running the addon: do both see the same cooldowns?
+- Is the food and flask check right for players you can verify? Note wrong names.
+
+## After the raid
+
+1. Type `/posprobe stop`, then `/reload`.
+2. Collect these from the same raid:
+   - `Logs/WoWCombatLog*.txt` (the raw log)
+   - `WTF/Account/<ACCOUNT>/SavedVariables/CrusaderPositionProbe.lua`
+   - `WTF/Account/<ACCOUNT>/SavedVariables/CrusaderLogTracker.lua`
+   - `WTF/Account/<ACCOUNT>/SavedVariables/CrusaderRaidTools.lua`
+3. The files contain character names, and the raw log contains everything the combat log saw. Push them only
+   if you are fine with that being in the repo.
+
+## Warcraft Logs kill tag
+
+Process the same raw log twice and upload both, then compare whether kills count as kills:
+
 ```
-/posprobe scan
+python clean_tbc_logs.py "<raw log>" -o normal.txt
+python clean_tbc_logs.py "<raw log>" -o tbc-ids.txt --difficulty 176
 ```
 
-### B. Outdoor baseline (e.g. Shattrath or outside a raid)
-Target a nearby player or NPC, then run:
-```
-/posprobe all outdoor
-/posprobe move outdoor
-```
-(After `/posprobe move outdoor`, walk and turn your camera for 3 seconds.)
+`176` is for 25-player raids, `175` for 10-player.
 
-### C. Inside a Raid or Dungeon — Out of Combat
-Enter any raid or dungeon (ideally with at least 1 party/raid member inside with you). Target a mob/boss or party member, then run:
-```
-/posprobe all instance_ooc
-/posprobe move instance_ooc
-```
-(Walk and turn for 3 seconds after `move`.)
+## What the probe records
 
-### D. Inside a Raid or Dungeon — In Combat
-While in combat with a mob/boss (and with `/combatlog` enabled):
-```
-/posprobe all instance_combat
-/posprobe cleu
-```
-Keep attacking/casting/healing for a few seconds so `/posprobe cleu` captures up to 25 live `CombatLogGetCurrentEventInfo()` events.
+| Data | Used for |
+|---|---|
+| Position, map, facing and distance functions for the whole group | Replay positions |
+| Positions every second in combat, only if one of those functions works | A first real replay |
+| Range checks, with the range the client itself reports | Distance estimates if positions are blocked |
+| Names of all functions the client offers | Finding custom ones |
+| Boss events and difficulty from the game | The kill tag on Warcraft Logs |
+| Everyone's buffs at each boss pull | Correct food, flask and elixir lists |
+| Health before and after heals | Checking overhealing |
+| Combat event examples, summon count, guardian tooltips | Linking guardians to owners |
 
-## 3. Save & Share Results
-When done, flush SavedVariables to disk:
-```
-/reload
-```
-Then grab the file:
-```
-WTF\Account\<YOUR_ACCOUNT>\SavedVariables\CrusaderPositionProbe.lua
-```
-Push it to the repo (or paste it in chat) and we'll have a complete picture of:
-- Which position/facing/map APIs work outdoors vs. inside instances vs. in combat
-- Whether any custom or lesser-known functions exist in `_G` or `C_*`
-- Whether `ClosestUnitPosition` works on raid bosses/mobs
-- Whether range buckets (`UnitInRange`, `CheckInteractDistance`, `IsItemInRange`) work reliably in raids
-- Whether live `CombatLogGetCurrentEventInfo()` carries any extra position data compared to `WoWCombatLog.txt`
+Single tests: `/posprobe all`, `move`, `cleu`, `scan`. `/posprobe clear` deletes the results.

@@ -193,6 +193,13 @@ local function readTalents(guid, class, inspect)
     for _, sp in ipairs(ns.SPELLS) do
         if not check(sp) then return false end
     end
+    -- Divine Spirit is a Discipline talent in TBC. If this client does not list it, leave it
+    -- unconfirmed instead of throwing away the other talents.
+    local spirit = ns.SPIRIT_PROBE
+    if spirit.class == class then
+        local rank, present = rankOf(spirit)
+        if present then results[spirit.key] = rank > 0 end
+    end
 
     local k = known(guid)
     for key, value in pairs(results) do ns.SetKnown(guid, key, value, inspect and "inspect" or "self") end
@@ -211,10 +218,6 @@ local function readSelf()
     local _, class = UnitClass("player")
     if not guid or not class then return end
     readTalents(guid, class, false)
-    -- Divine Spirit is a learned spell, not a talent, so read it from the spellbook.
-    if class == "PRIEST" then
-        ns.SetKnown(guid, ns.SPIRIT_PROBE.key, IsSpellKnown(ns.SPIRIT_PROBE.ids[1]) and true or false, "self")
-    end
     for _, sp in ipairs(ns.SPELLS) do
         if sp.class == class and not sp.talent then
             local has = false
