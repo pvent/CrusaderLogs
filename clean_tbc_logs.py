@@ -1046,14 +1046,30 @@ def format_combatant_info(guid: str, records: list[dict[str, Any]], at: datetime
     """Build a COMBATANT_INFO payload (Classic Era layout) from the gear known at a pull.
 
     Uses the last inspected record before the pull, or the first one after it.
+    If that record is missing slots (e.g. an early partial inspect), fills gaps
+    from the nearest more-complete record for the same player.
     """
     detailed = [r for r in records if r["gear"]]
     if not detailed:
         return None
     record = next((r for r in reversed(detailed) if r["timestamp"] <= at), detailed[0])
+    merged_gear = dict(record["gear"])
+    if len(merged_gear) < 19:
+        others = sorted(
+            (r for r in detailed if r is not record),
+            key=lambda r: (abs((r["timestamp"] - at).total_seconds()), -len(r["gear"])),
+        )
+        for other in others:
+            for slot, item in other["gear"].items():
+                if slot not in merged_gear:
+                    merged_gear[slot] = item
+                elif merged_gear[slot]["item_id"] == item["item_id"] and merged_gear[slot]["item_level"] == 0 and item["item_level"] > 0:
+                    merged_gear[slot] = item
+            if len(merged_gear) >= 19:
+                break
     items = []
     for slot in range(1, 20):
-        item = record["gear"].get(slot)
+        item = merged_gear.get(slot)
         if item is None:
             items.append("(0,0,(),(),())")
             continue
@@ -1107,11 +1123,18 @@ def load_companion_snapshots(path: Path) -> dict[str, tuple[list[float], list[tu
                 ),
             ))
     else:
+        last_ts_by_guid: dict[str, float] = {}
         for match in COMPANION_SAMPLE_RE.finditer(text):
             ts_text, guid, hp, max_hp, ptype, power, max_power = match.groups()
             ts, current_day = parse_timestamp(ts_text, current_day)
+            epoch = ts.timestamp()
+            prev = last_ts_by_guid.get(guid)
+            # v1 addon timestamps could drift backwards by <1s; preserve write order
+            if prev is not None and 0 < prev - epoch <= 1.5:
+                epoch = prev + 0.001
+            last_ts_by_guid[guid] = epoch
             raw_by_guid.setdefault(guid, []).append((
-                ts.timestamp(),
+                epoch,
                 (int(hp), int(max_hp), int(ptype), int(power), int(max_power)),
             ))
 
@@ -1138,7 +1161,8 @@ def merge_companion_acl_data(
 
     for guid, (_, values) in snapshots.items():
         if values:
-            inferred_max_hp[guid] = max(v[1] for v in values)
+            max_hps = sorted(v[1] for v in values)
+            inferred_max_hp[guid] = max_hps[len(max_hps) // 2]
 
     for event in events:
         if event.timestamp is None or event.fields is None or event.event_type not in ACL_EVENT_BASE_INDEX:

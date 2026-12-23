@@ -18,6 +18,8 @@ local MAX_PLAYER_RECORDS = 5000
 local INSPECT_DELAY = 2      -- seconds between inspect requests
 local INSPECT_TIMEOUT = 5
 local INSPECT_REFRESH = 600  -- re-inspect a player after this many seconds
+local INSPECT_MIN_SLOTS = 14 -- retry if fewer slots loaded (unless max retries hit)
+local INSPECT_MAX_RETRIES = 4
 
 local frame = CreateFrame("Frame")
 local sinceSample, sinceScan = 0, 0
@@ -25,7 +27,7 @@ local tracking = false
 local lastState, lastWrite = {}, {}
 local buffer = {}
 local lastPlayerRecord = {}
-local inspectedAt, attemptedAt = {}, {}
+local inspectedAt, attemptedAt, inspectRetries = {}, {}, {}
 local pendingGuid, pendingUnit, pendingSince
 local wallSecond, wallTick = nil, 0
 
@@ -39,6 +41,7 @@ local function ensureDB()
     if type(db.samples) ~= "table" then db.samples = {} end
     if type(db.players) ~= "table" then db.players = {} end
     if type(db.pets) ~= "table" then db.pets = {} end
+    if type(db.lastInspect) ~= "table" then db.lastInspect = {} end
     if type(db.sampleCount) ~= "number" then db.sampleCount = #db.samples end
     if type(db.interval) ~= "number" or db.interval < 0.1 then db.interval = DEFAULT_INTERVAL end
     db.version = DB_VERSION
@@ -149,30 +152,42 @@ local function itemLevel(item)
 end
 
 local function readGear(unit)
-    local gear = {}
+    local gear, slots, incomplete = {}, 0, false
     for slot = 1, 19 do
         local link = GetInventoryItemLink(unit, slot)
+        local itemId = GetInventoryItemID and GetInventoryItemID(unit, slot)
         local body = link and link:match("item:([%-%d:]+)")
         if body then
+            slots = slots + 1
             local parts = {}
             for value in (body .. ":"):gmatch("([^:]*):") do parts[#parts + 1] = tonumber(value) or 0 end
+            local ilvl = itemLevel(link)
+            if ilvl == 0 then incomplete = true end
             local gems = {}
             for i = 3, 6 do
                 local gem = parts[i] or 0
-                if gem > 0 then gems[#gems + 1] = gem .. "." .. itemLevel(gem) end
+                if gem > 0 then
+                    local glvl = itemLevel(gem)
+                    if glvl == 0 then incomplete = true end
+                    gems[#gems + 1] = gem .. "." .. glvl
+                end
             end
-            gear[#gear + 1] = string.format("%d:%d:%d:%d:%s", slot, parts[1] or 0, itemLevel(link),
+            gear[#gear + 1] = string.format("%d:%d:%d:%d:%s", slot, parts[1] or 0, ilvl,
                 parts[2] or 0, table.concat(gems, ","))
+        elseif itemId then
+            -- Item is equipped but its link/data is not cached yet; warm the cache and retry.
+            GetItemInfo(itemId)
+            incomplete = true
         end
     end
-    return table.concat(gear, ";")
+    return table.concat(gear, ";"), slots, incomplete
 end
 
 local function recordPlayer(unit, isInspect, hasDetails)
-    if not UnitExists(unit) or not UnitIsPlayer(unit) then return false end
+    if not UnitExists(unit) or not UnitIsPlayer(unit) then return false, false end
     local guid, name = UnitGUID(unit), UnitName(unit)
     local _, class = UnitClass(unit)
-    if not guid or not class then return false end
+    if not guid or not class then return false, false end
     local _, race = UnitRace(unit)
 
     local stats = { 0, 0, 0, 0, 0, 0 }
@@ -185,7 +200,10 @@ local function recordPlayer(unit, isInspect, hasDetails)
         stats[6] = armor or 0
     end
 
-    local gear = hasDetails and readGear(unit) or ""
+    local gear, slots, incomplete = "", 0, false
+    if hasDetails then
+        gear, slots, incomplete = readGear(unit)
+    end
     local talents = hasDetails and readTalents(isInspect) or "0/0/0"
     local record = table.concat({
         guid, name or "", class, race or "", UnitLevel(unit) or 0, UnitFactionGroup(unit) or "",
@@ -196,7 +214,8 @@ local function recordPlayer(unit, isInspect, hasDetails)
         lastPlayerRecord[guid] = record
         players[#players + 1] = "P2~" .. timestamp() .. "~" .. record
     end
-    return gear ~= ""
+    local complete = gear ~= "" and not incomplete and slots >= INSPECT_MIN_SLOTS
+    return gear ~= "", complete
 end
 
 local function recordRoster()
@@ -220,18 +239,20 @@ local function inspectWindowOpen()
 end
 
 local function inspectNext()
-    local now = GetTime()
+    local now, wallNow = GetTime(), time()
     if pendingGuid then
         if now - pendingSince < INSPECT_TIMEOUT then return end
         pendingGuid = nil
     end
     if inspectWindowOpen() or InCombatLockdown() then return end
 
+    local savedInspect = CrusaderLogTrackerDB and CrusaderLogTrackerDB.lastInspect or {}
     local best, bestGuid, bestAttempt
     forEachMember(function(unit)
         if not UnitExists(unit) or UnitIsUnit(unit, "player") or not UnitIsConnected(unit) then return end
         local guid = UnitGUID(unit)
         if inspectedAt[guid] and now - inspectedAt[guid] < INSPECT_REFRESH then return end
+        if savedInspect[guid] and wallNow - savedInspect[guid] < INSPECT_REFRESH then return end
         if not CheckInteractDistance(unit, 1) or not CanInspect(unit) then return end
         local attempt = attemptedAt[guid] or 0
         if not best or attempt < bestAttempt then best, bestGuid, bestAttempt = unit, guid, attempt end
@@ -245,8 +266,18 @@ end
 
 local function onInspectReady(guid)
     if not pendingGuid or (guid and guid ~= pendingGuid) then return end
-    if UnitGUID(pendingUnit) == pendingGuid and recordPlayer(pendingUnit, true, true) then
-        inspectedAt[pendingGuid] = GetTime()
+    if UnitGUID(pendingUnit) == pendingGuid then
+        local hasGear, complete = recordPlayer(pendingUnit, true, true)
+        local retries = (inspectRetries[pendingGuid] or 0) + 1
+        if complete or (hasGear and retries >= INSPECT_MAX_RETRIES) then
+            inspectedAt[pendingGuid] = GetTime()
+            inspectRetries[pendingGuid] = 0
+            if CrusaderLogTrackerDB and CrusaderLogTrackerDB.lastInspect then
+                CrusaderLogTrackerDB.lastInspect[pendingGuid] = time()
+            end
+        else
+            inspectRetries[pendingGuid] = retries
+        end
     end
     pendingGuid = nil
     if ClearInspectPlayer and not inspectWindowOpen() then ClearInspectPlayer() end
@@ -316,9 +347,9 @@ SlashCmdList["CRUSADERLOGTRACKER"] = function(msg)
     local cmd, arg = (msg or ""):match("^(%S+)%s*(.*)$")
     cmd = (cmd or "status"):lower()
     if cmd == "clear" then
-        db.samples, db.players, db.pets, db.sampleCount, db.full = {}, {}, {}, 0, nil
+        db.samples, db.players, db.pets, db.lastInspect, db.sampleCount, db.full = {}, {}, {}, {}, 0, nil
         buffer, lastState, lastWrite = {}, {}, {}
-        lastPlayerRecord, inspectedAt, attemptedAt = {}, {}, {}
+        lastPlayerRecord, inspectedAt, attemptedAt, inspectRetries = {}, {}, {}, {}
         say("Cleared all saved data.")
     elseif cmd == "interval" then
         local value = tonumber(arg)
@@ -333,7 +364,7 @@ SlashCmdList["CRUSADERLOGTRACKER"] = function(msg)
         forEachMember(function(unit)
             if UnitExists(unit) then
                 total = total + 1
-                if UnitIsUnit(unit, "player") or inspectedAt[UnitGUID(unit)] then
+                if UnitIsUnit(unit, "player") or inspectedAt[UnitGUID(unit)] or (db.lastInspect and db.lastInspect[UnitGUID(unit)]) then
                     ready = ready + 1
                 else
                     missing[#missing + 1] = UnitName(unit) or unit
