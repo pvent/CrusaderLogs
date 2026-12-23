@@ -209,6 +209,22 @@ class ProcAndClassAttributionTests(unittest.TestCase):
         self.assertEqual(diagnostics["inferred_player_classes"]["Player-1-00000020"]["class"], "Paladin")
         self.assertEqual(diagnostics["inferred_player_classes"]["Player-1-00000020"]["cross_class_anomalies"], {})
 
+    def test_earth_shield_heal_reattributed_to_shaman(self):
+        combat_log = """\
+11/20 19:29:00.000  SPELL_CAST_SUCCESS,Player-1-00000011,"Shamy-",0x514,0x0,Player-1-00000021,"Tank-",0x514,0x0,32594,"Earth Shield",0x8,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0
+11/20 19:29:01.000  SPELL_AURA_APPLIED,Player-1-00000011,"Shamy-",0x514,0x0,Player-1-00000021,"Tank-",0x514,0x0,32594,"Earth Shield",0x8,BUFF
+11/20 19:29:02.000  SPELL_CAST_SUCCESS,Player-1-00000021,"Tank-",0x514,0x0,Creature-0-1-0-0-23574-00000001,"Boss",0x10a48,0x0,23922,"Shield Slam",0x1,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0
+11/20 19:29:05.000  SPELL_HEAL,Player-1-00000021,"Tank-",0x514,0x0,Player-1-00000021,"Tank-",0x514,0x0,379,"Earth Shield",0x8,0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,333,0.0000,0,790,790,0,0,nil
+"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            log_path = Path(temp_dir) / "tbc.log"
+            log_path.write_text(combat_log, encoding="utf-8")
+            events, diagnostics = parse_log(log_path, normalize_names=True)
+
+        self.assertEqual(events[3].source_name, "Shamy")
+        self.assertEqual(events[3].source_guid, "Player-1-00000011")
+        self.assertEqual(diagnostics["proc_attribution_rewrites"]["earth_shield_rewrites"], 1)
+
 
 class WipeAndTotemTests(unittest.TestCase):
     def test_wipe_then_kill_splits_into_two_encounters_with_auto_group_size(self):

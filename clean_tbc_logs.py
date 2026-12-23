@@ -631,7 +631,7 @@ def fix_misattributed_procs(
     aura's source is blanked rather than guessed.
     """
     counts = {
-        "lifebloom_bloom_rewrites": 0, "ilop_rewrites": 0,
+        "lifebloom_bloom_rewrites": 0, "earth_shield_rewrites": 0, "ilop_rewrites": 0,
         "area_aura_rewrites": 0, "area_aura_sources_blanked": 0,
     }
     flags_by_player: dict[str, str] = {}
@@ -654,7 +654,9 @@ def fix_misattributed_procs(
         )
 
     ferals = providers("Druid", "Feral")
+    resto_shamans = providers("Shaman", "Restoration")
     lifebloom_by_target: dict[str, str] = {}
+    earth_shield_by_target: dict[str, str] = {}
     last_caster: dict[str, str] = {}
     active: dict[tuple[str, str], Optional[str]] = {}
 
@@ -665,12 +667,23 @@ def fix_misattributed_procs(
 
         if event_type == "SPELL_CAST_SUCCESS":
             last_caster[spell_name] = event.source_guid
+            if spell_id in {"974", "32593", "32594"} and player_classes.get(event.source_guid, {}).get("class") == "Shaman":
+                earth_shield_by_target[event.dest_guid] = event.source_guid
         elif spell_id == "33763" and event_type.startswith(("SPELL_AURA_APPLIED", "SPELL_AURA_REFRESH", "SPELL_PERIODIC_HEAL")):
             lifebloom_by_target[event.dest_guid] = event.source_guid
         elif spell_id == "33778" and event_type == "SPELL_HEAL":
             caster = lifebloom_by_target.get(event.dest_guid)
             if caster in player_classes and caster != event.source_guid and assign(event, caster):
                 counts["lifebloom_bloom_rewrites"] += 1
+        elif spell_id in {"974", "32593", "32594"} and event_type.startswith(("SPELL_AURA_APPLIED", "SPELL_AURA_REFRESH", "SPELL_AURA_REMOVED_DOSE")):
+            if player_classes.get(event.source_guid, {}).get("class") == "Shaman":
+                earth_shield_by_target[event.dest_guid] = event.source_guid
+        elif spell_id == "379" and event_type == "SPELL_HEAL":
+            caster = earth_shield_by_target.get(event.dest_guid)
+            if caster is None and len(resto_shamans) == 1:
+                caster = resto_shamans[0]
+            if caster in player_classes and caster != event.source_guid and assign(event, caster):
+                counts["earth_shield_rewrites"] += 1
         elif spell_id == "34299" and event_type in {"SPELL_HEAL", "SPELL_PERIODIC_HEAL"}:
             if len(ferals) == 1 and event.source_guid != ferals[0] and assign(event, ferals[0]):
                 counts["ilop_rewrites"] += 1
