@@ -1,0 +1,8 @@
+https://classic.warcraftlogs.com/reports/ZgcCHAbGVy2KdawF
+https://classic.warcraftlogs.com/reports/aqjhwy28P4MdNrJ6
+
+graphs not working:
+https://classic.warcraftlogs.com/reports/ZgcCHAbGVy2KdawF?fight=2&type=resources
+
+graphs working:
+https://classic.warcraftlogs.com/reports/aqjhwy28P4MdNrJ6?fight=2&type=resources
