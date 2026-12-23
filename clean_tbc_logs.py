@@ -490,10 +490,20 @@ def as_player_flags(flags: str) -> str:
     return hex((value & ~0xFF00) | 0x0500)
 
 
+def is_player_controlled(flags: str) -> bool:
+    try:
+        return bool(int(flags, 16) & 0x100)
+    except ValueError:
+        return False
+
+
 def rewrite_pet_events(event: Event, pet_to_owner: dict[str, dict[str, str]]) -> bool:
     """Replace a pet/totem event's source identity with its registered owner's."""
     owner = pet_to_owner.get(event.source_guid)
-    if owner is None or event.fields is None or len(event.fields) <= 2:
+    if owner is None or event.fields is None or len(event.fields) <= 3:
+        return False
+    # A creature is only its owner's while a player controls it (e.g. until mind control ends).
+    if not event.source_guid.startswith("Pet-") and not is_player_controlled(event.fields[3]):
         return False
     return rewrite_event_fields(
         event,
@@ -813,6 +823,7 @@ def reconstruct_overhealing(
     healer_stats: dict[str, dict[str, int]] = {}
     rewritten_heals = 0
     preserved_heals = 0
+    swing_landed_lines: dict[int, str] = {}
     max_hp_map = player_max_hp or {}
 
     def _get_unit(guid: str, name: str) -> dict[str, Any]:
@@ -830,9 +841,11 @@ def reconstruct_overhealing(
         return item
 
     def _acl_hp_fields(event: Event, guid: str, name: str) -> dict[int, str]:
-        """ACL columns for the unit's estimated HP, or nothing if unknown or already filled."""
+        """ACL columns for the target's estimated HP, or nothing if unknown or already filled."""
         max_hp = _resolve_max_hp(guid, name)
-        base = ACL_EVENT_BASE_INDEX[event.event_type or ""][0]
+        base, role = ACL_EVENT_BASE_INDEX[event.event_type or ""]
+        if role != "dest":
+            return {}
         if max_hp is None or event.fields is None or len(event.fields) <= base + 3 or event.fields[base + 3] != "0":
             return {}
         return {
@@ -885,6 +898,12 @@ def reconstruct_overhealing(
                     acl_fields = _acl_hp_fields(event, dst, event.dest_name)
                     if acl_fields:
                         rewrite_event_fields(event, acl_fields)
+                    max_hp = _resolve_max_hp(dst, event.dest_name)
+                    if et == "SWING_DAMAGE" and max_hp is not None:
+                        # SWING_DAMAGE describes the attacker; the target's HP goes on the LANDED line.
+                        landed = swing_landed_line(event, (max(0, max_hp - deficit[dst]), max_hp, -1, 0, 0))
+                        if landed is not None:
+                            swing_landed_lines[idx] = landed
 
                 # Shadow Word: Death (32996) backlash heuristic when server omits self-damage.
                 if (
@@ -987,6 +1006,7 @@ def reconstruct_overhealing(
         h["overheal_pct"] = round(100.0 * h["overhealing"] / h["raw_healing"], 2) if h["raw_healing"] else 0.0
 
     return {
+        "swing_landed_lines": swing_landed_lines,
         "heals_rewritten": rewritten_heals,
         "heals_preserved": preserved_heals,
         "total_raw_healing": total_raw,
@@ -1006,7 +1026,8 @@ COMPANION_SAMPLE_RE = re.compile(
     r'(?<=[";])(\d{1,2}/\d{1,2} \d{2}:\d{2}:\d{2}\.\d{3}),([^",;]+),(\d+),(\d+),(-?\d+),(\d+),(\d+)(?=[";])'
 )
 COMPANION_PLAYER_RE = re.compile(r'"P2~([^"]*)"')
-COMPANION_PET_RE = re.compile(r'\["(Pet-[^"]+)"\]\s*=\s*"([^"~]+)~([^"]*)"')
+# Mind-controlled and enslaved units keep their Creature- GUID while someone owns them.
+COMPANION_PET_RE = re.compile(r'\["((?:Pet|Creature|Vehicle)-[^"]+)"\]\s*=\s*"([^"~]+)~([^"]*)"')
 
 
 def load_companion_players(path: Path) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, str]]]:
@@ -1145,6 +1166,22 @@ def load_companion_snapshots(path: Path) -> dict[str, tuple[list[float], list[tu
     return indexed
 
 
+def swing_landed_line(event: Event, state: tuple[int, int, int, int, int]) -> Optional[str]:
+    """SWING_DAMAGE_LANDED copy of a SWING_DAMAGE event, describing the target instead of the attacker."""
+    base = ACL_EVENT_BASE_INDEX["SWING_DAMAGE"][0]
+    line = event.output_line.rstrip("\r\n")
+    match = TIMESTAMP_RE.match(line)
+    if match is None or event.fields is None or len(event.fields) <= base + 9:
+        return None
+    hp, max_hp, power_type, power, max_power = state
+    payload = replace_csv_fields(match.group(2), {
+        0: "SWING_DAMAGE_LANDED", base: event.dest_guid,
+        base + 2: str(hp), base + 3: str(max_hp),
+        base + 7: str(power_type), base + 8: str(power), base + 9: str(max_power),
+    })
+    return line[:match.start(2)] + payload + "\n"
+
+
 def merge_companion_acl_data(
     events: list[Event],
     snapshots: dict[str, tuple[list[float], list[tuple[int, int, int, int, int]]]],
@@ -1203,21 +1240,9 @@ def merge_companion_acl_data(
         if event.event_type == "SWING_DAMAGE" and event.dest_guid:
             dest_snap = _lookup_snapshot(event.dest_guid, ev_ts)
             if dest_snap is not None:
-                dhp, dmax_hp, dptype, dpower, dmax_power = dest_snap
-                landed_payload = replace_csv_fields(
-                    event.payload,
-                    {
-                        0: "SWING_DAMAGE_LANDED",
-                        acl_base: event.dest_guid,
-                        acl_base + 2: str(dhp),
-                        acl_base + 3: str(dmax_hp),
-                        acl_base + 7: str(dptype),
-                        acl_base + 8: str(dpower),
-                        acl_base + 9: str(dmax_power),
-                    },
-                )
-                if landed_payload is not None:
-                    swing_landed_lines[idx] = f"{event.timestamp_text}  {landed_payload}\n"
+                landed = swing_landed_line(event, dest_snap)
+                if landed is not None:
+                    swing_landed_lines[idx] = landed
                     matched_guids.add(event.dest_guid)
 
     sample_times = [t for times, _ in snapshots.values() for t in (times[0], times[-1])]
@@ -1668,7 +1693,11 @@ def infer_encounter_group_size(events: list[Event], encounter: EncounterResult) 
 
 
 def infer_encounter_difficulty(group_size: int) -> int:
-    """Return TBC Classic DifficultyID: 3 for 10-player raid, 4 for 25-player raid."""
+    """Return the raid DifficultyID: 3 for 10 players, 4 for 25.
+
+    TBC Classic clients may use 175/176 instead; which one WCL wants is still untested,
+    so compare with --difficulty.
+    """
     return 3 if group_size <= 10 else 4
 
 
@@ -1776,7 +1805,7 @@ def main() -> int:
         help="Keep all events instead of purging outside encounter windows",
     )
     parser.add_argument("--definitions", type=Path, help="Optional JSON encounter definitions file")
-    parser.add_argument("--difficulty", type=int, default=None, help="Difficulty value written to synthetic encounter events (default: auto 3 for 10-man, 4 for 25-man)")
+    parser.add_argument("--difficulty", type=int, default=None, help="Difficulty value written to synthetic encounter events (default: auto 3 for 10-man, 4 for 25-man; TBC Classic may use 175/176)")
     parser.add_argument("--group-size", type=int, default=None,
                          help="Group size written to synthetic encounter events (default: auto-detect 10 vs 25)")
     parser.add_argument("--confirm-window-seconds", type=float, default=8.0,
@@ -1898,9 +1927,11 @@ def main() -> int:
             out_of_combat_reset_seconds=args.out_of_combat_reset_seconds,
             player_max_hp=player_max_hp,
         )
-    swing_landed_lines: Optional[dict[int, str]] = None
-    if companion_summary is not None:
-        swing_landed_lines = companion_summary.pop("swing_landed_lines", None)
+    # Measured HP from the companion wins over the estimate.
+    swing_landed_lines: dict[int, str] = {}
+    for summary in (overheal_summary, companion_summary):
+        if summary is not None:
+            swing_landed_lines.update(summary.pop("swing_landed_lines", {}))
     output_lines, output_counts = build_output(
         events, encounters, purge_enabled, args.pre_pull_seconds, args.post_pull_seconds,
         args.difficulty, args.group_size,

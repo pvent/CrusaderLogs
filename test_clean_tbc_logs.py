@@ -166,11 +166,12 @@ class OverhealingAndHpTrackingTests(unittest.TestCase):
         self.assertEqual(events[1].fields[15], "15000")
         # Second heal: 100% overheal (250)
         self.assertEqual(events[2].fields[30], "250")
-        # Damage event recorded currentHP = 14000 / 15000
+        # SWING_DAMAGE describes the attacker, so the Tank's 14000 / 15000 goes on the LANDED line
         # (swing events have no spell columns, so their ACL block starts at 9, not 12)
-        self.assertEqual(events[0].fields[9], "Player-1-00000001")
-        self.assertEqual(events[0].fields[11], "14000")
-        self.assertEqual(events[0].fields[12], "15000")
+        self.assertEqual(events[0].fields[9:13], ["0000000000000000", "0000000000000000", "0", "0"])
+        landed = summary["swing_landed_lines"][0]
+        self.assertIn('SWING_DAMAGE_LANDED,Creature-0-1-0-0-23574-00000001,"Boss",', landed)
+        self.assertIn('"Tank",0x514,0x0,Player-1-00000001,0000000000000000,14000,15000,', landed)
 
     def test_life_tap_and_swd_heuristics_reduce_false_overheal(self):
         combat_log = """\
@@ -345,6 +346,34 @@ class ReportedIssueTests(unittest.TestCase):
         owner = {"Pet-0-1-0-0-850447-0000000001": {"guid": self.HUNTER, "name": "Hunter"}}
         events, _ = self.parse(bless + bite, companion_pets=owner)
         self.assertIn(f'SPELL_DAMAGE,{self.HUNTER},"Hunter",0x512,', events[1].output_line)
+
+    def test_controlled_creature_goes_to_its_owner_only_while_controlled(self):
+        guid = "Creature-0-1-0-0-17865-0000000001"
+        def bite(second, flags):
+            return (f'11/20 19:29:{second:02d}.000  SWING_DAMAGE,{guid},"Necromancer",{flags},0x0,'
+                    f'Creature-0-1-0-0-23574-000056ABAA,"Boss",0x10a48,0x0,{ACL},100,100,-1,1,0,0,0,nil,nil,nil\n')
+        lua = self.dir / "CrusaderLogTracker.lua"
+        lua.write_text(f'x = {{ ["pets"] = {{ ["{guid}"] = "{self.PALA}~Pala-", }}, }}', encoding="utf-8")
+        _, owners = load_companion_players(lua)
+        self.assertEqual(owners[guid], {"guid": self.PALA, "name": "Pala"})
+        events, _ = self.parse(bite(1, "0x1111") + bite(2, "0xa48"), companion_pets=owners)
+        self.assertEqual([e.source_name for e in events], ["Pala", "Necromancer"])
+
+    def test_swing_lines_carry_attacker_and_target_hp_separately(self):
+        text = (f'11/20 19:29:01.000  SWING_DAMAGE,Pet-0-1-0-0-850447-0000000001,"Ravager",0x1112,0x0,'
+                f'{self.PALA},"Pala-",0x514,0x0,{ACL},100,100,-1,1,0,0,0,nil,nil,nil\n')
+        lua = self.dir / "CrusaderLogTracker.lua"
+        lua.write_text(f'x = {{ "11/20 19:29:00.500,{self.PALA},8000,9000,0,7000,8000;'
+                       f'11/20 19:29:00.500,{self.HUNTER},5000,6000,0,10,20", }}', encoding="utf-8")
+        owner = {"Pet-0-1-0-0-850447-0000000001": {"guid": self.HUNTER, "name": "Hunter"}}
+        events, _ = self.parse(text, companion_pets=owner)
+        summary = merge_companion_acl_data(events, load_companion_snapshots(lua))
+        reconstruct_overhealing(events, [], player_max_hp=summary["inferred_max_hp"])
+        self.assertEqual(events[0].fields[9:13], [self.HUNTER, "0000000000000000", "5000", "6000"])
+        landed = summary["swing_landed_lines"][0]
+        # The copy keeps the cleaned names and pet owner of the original line.
+        self.assertIn(f'SWING_DAMAGE_LANDED,{self.HUNTER},"Hunter",', landed)
+        self.assertIn(f'"Pala",0x514,0x0,{self.PALA},0000000000000000,8000,9000,', landed)
 
     def test_unchanged_companion_values_stay_valid_until_the_next_sample(self):
         lua = self.dir / "CrusaderLogTracker.lua"
