@@ -58,7 +58,7 @@ ns.DEFAULTS = {
     bgAlpha = 0.35, rowAlpha = 0.45, barAlpha = 0.55,
     showTitle = true, groupHeaders = false, growUp = false, classNames = true, showBars = true,
     showUnknown = false, hideReady = false, hideOffline = false, readyFirst = true,
-    readyText = "Ready", announceCasts = "off", readyCheck = true, minimap = true, minimapAngle = 210,
+    readyText = "Ready", announceCasts = "off", readyCheck = true, autoCombatLog = true, minimap = true, minimapAngle = 210,
 }
 
 ns.FONTS = {

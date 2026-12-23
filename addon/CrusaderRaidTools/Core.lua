@@ -480,13 +480,26 @@ end
 local frame = CreateFrame("Frame")
 local wasGrouped, acc, slow = false, 0, 0
 
+local function checkAutoCombatLog()
+    if not ns.set.autoCombatLog or not LoggingCombat then return end
+    local inInstance, instanceType = IsInInstance()
+    if inInstance and (instanceType == "raid" or instanceType == "party") then
+        if not LoggingCombat() then
+            LoggingCombat(true)
+            ns.Say("Combat logging started automatically.")
+        end
+    end
+end
+
 local handlers = {
     PLAYER_ENTERING_WORLD = function()
         ns.UpdateRoster()
         readSelf()
+        checkAutoCombatLog()
         wasGrouped = channel() ~= nil
         C_Timer.After(3, requestSync)
     end,
+    ZONE_CHANGED_NEW_AREA = checkAutoCombatLog,
     GROUP_ROSTER_UPDATE = function()
         ns.UpdateRoster()
         local grouped = channel() ~= nil

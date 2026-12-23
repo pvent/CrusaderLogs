@@ -13,6 +13,7 @@ the log parser does not need it.
 - **Raid check** for food, flask or elixirs and raid buffs. It opens on a ready check.
 - **Sync** between everyone who runs the addon, so late joiners get running cooldowns.
 - **Boss pull history** of who was missing consumables or buffs.
+- **Auto combat log:** automatically turns on `/combatlog` when you enter a raid or dungeon (toggleable in Options -> Behaviour).
 - Options for size, font, texture, colours, order and visibility. Test mode shows made-up players.
 
 ## Commands

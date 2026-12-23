@@ -185,6 +185,7 @@ local function behaviourPage(p)
     toggle(p, 0, -124, "Hide offline players", "hideOffline")
     toggle(p, 225, -124, "Show unconfirmed spells as ?", "showUnknown")
     toggle(p, 0, -148, "Open raid check on ready check", "readyCheck")
+    toggle(p, 225, -148, "Auto-start combat log in instances", "autoCombatLog")
 
     local info = ns.Text(p, 11)
     info:SetPoint("TOPLEFT", 0, -190)
