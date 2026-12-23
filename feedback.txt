@@ -15,3 +15,5 @@ annkh is missing from cd tracking
 some option to just see who is missing buff that i can cast would be even better?
 
 would be nice to see who the soulstone was used on
+
+in terms of basic parser, kaelthas fight seems to be totaly wrong, review it probably should be a single fight ant its treated as 3 attempts somehow 
