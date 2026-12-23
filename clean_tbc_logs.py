@@ -1087,7 +1087,7 @@ def format_combatant_info(guid: str, records: list[dict[str, Any]], at: datetime
 
 
 ACL_EVENT_BASE_INDEX: dict[str, tuple[int, str]] = {
-    "SWING_DAMAGE": (9, "dest"),
+    "SWING_DAMAGE": (9, "source"),
     "ENVIRONMENTAL_DAMAGE": (9, "dest"),
     "SPELL_DAMAGE": (12, "dest"),
     "SPELL_PERIODIC_DAMAGE": (12, "dest"),
@@ -1158,45 +1158,67 @@ def merge_companion_acl_data(
     events_enriched = 0
     matched_guids: set[str] = set()
     inferred_max_hp: dict[str, int] = {}
+    swing_landed_lines: dict[int, str] = {}
 
     for guid, (_, values) in snapshots.items():
         if values:
             max_hps = sorted(v[1] for v in values)
             inferred_max_hp[guid] = max_hps[len(max_hps) // 2]
 
-    for event in events:
+    def _lookup_snapshot(guid: str, ev_ts: float) -> Optional[tuple[int, int, int, int, int]]:
+        if not guid or guid not in snapshots:
+            return None
+        times, values = snapshots[guid]
+        pos = bisect.bisect_right(times, ev_ts)
+        if pos > 0 and ev_ts - times[pos - 1] <= max_delta_seconds:
+            return values[pos - 1]
+        if pos < len(times) and times[pos] - ev_ts <= min(1.0, max_delta_seconds):
+            return values[pos]
+        return None
+
+    for idx, event in enumerate(events):
         if event.timestamp is None or event.fields is None or event.event_type not in ACL_EVENT_BASE_INDEX:
             continue
         acl_base, role = ACL_EVENT_BASE_INDEX[event.event_type]
         if len(event.fields) <= acl_base + 9:
             continue
-        target_guid = event.source_guid if role == "source" else event.dest_guid
-        if not target_guid or target_guid not in snapshots:
-            continue
-
-        times, values = snapshots[target_guid]
         ev_ts = event.timestamp.timestamp()
-        pos = bisect.bisect_right(times, ev_ts)
-        best_idx: Optional[int] = None
-        if pos > 0 and ev_ts - times[pos - 1] <= max_delta_seconds:
-            best_idx = pos - 1
-        elif pos < len(times) and times[pos] - ev_ts <= min(1.0, max_delta_seconds):
-            best_idx = pos
-        if best_idx is None:
-            continue
+        target_guid = event.source_guid if role == "source" else event.dest_guid
+        snap = _lookup_snapshot(target_guid, ev_ts)
+        if snap is not None:
+            hp, max_hp, ptype, power, max_power = snap
+            replacements = {
+                acl_base: target_guid,
+                acl_base + 2: str(hp),
+                acl_base + 3: str(max_hp),
+                acl_base + 7: str(ptype),
+                acl_base + 8: str(power),
+                acl_base + 9: str(max_power),
+            }
+            if rewrite_event_fields(event, replacements):
+                events_enriched += 1
+                matched_guids.add(target_guid)
 
-        hp, max_hp, ptype, power, max_power = values[best_idx]
-        replacements = {
-            acl_base: target_guid,
-            acl_base + 2: str(hp),
-            acl_base + 3: str(max_hp),
-            acl_base + 7: str(ptype),
-            acl_base + 8: str(power),
-            acl_base + 9: str(max_power),
-        }
-        if rewrite_event_fields(event, replacements):
-            events_enriched += 1
-            matched_guids.add(target_guid)
+        # For SWING_DAMAGE, emit a matching SWING_DAMAGE_LANDED line carrying the destination's ACL block.
+        if event.event_type == "SWING_DAMAGE" and event.dest_guid:
+            dest_snap = _lookup_snapshot(event.dest_guid, ev_ts)
+            if dest_snap is not None:
+                dhp, dmax_hp, dptype, dpower, dmax_power = dest_snap
+                landed_payload = replace_csv_fields(
+                    event.payload,
+                    {
+                        0: "SWING_DAMAGE_LANDED",
+                        acl_base: event.dest_guid,
+                        acl_base + 2: str(dhp),
+                        acl_base + 3: str(dmax_hp),
+                        acl_base + 7: str(dptype),
+                        acl_base + 8: str(dpower),
+                        acl_base + 9: str(dmax_power),
+                    },
+                )
+                if landed_payload is not None:
+                    swing_landed_lines[idx] = f"{event.timestamp_text}  {landed_payload}\n"
+                    matched_guids.add(event.dest_guid)
 
     sample_times = [t for times, _ in snapshots.values() for t in (times[0], times[-1])]
     event_times = [e.timestamp for e in events if e.timestamp is not None]
@@ -1207,6 +1229,8 @@ def merge_companion_acl_data(
             if sample_times else None
         ),
         "events_enriched": events_enriched,
+        "swing_landed_emitted": len(swing_landed_lines),
+        "swing_landed_lines": swing_landed_lines,
         "units_in_companion": len(snapshots),
         "units_matched": len(matched_guids),
         "inferred_max_hp": inferred_max_hp,
@@ -1643,10 +1667,16 @@ def infer_encounter_group_size(events: list[Event], encounter: EncounterResult) 
     return 10 if len(players) <= 10 else 25
 
 
+def infer_encounter_difficulty(group_size: int) -> int:
+    """Return TBC Classic DifficultyID: 3 for 10-player raid, 4 for 25-player raid."""
+    return 3 if group_size <= 10 else 4
+
+
 def build_output(events: list[Event], encounters: list[EncounterResult], purge: bool,
-                 pre_pull: float, post_pull: float, difficulty: int,
+                 pre_pull: float, post_pull: float, difficulty: Optional[int],
                  group_size: Optional[int],
-                 companion_players: Optional[dict[str, list[dict[str, Any]]]] = None) -> tuple[list[str], dict[str, int]]:
+                 companion_players: Optional[dict[str, list[dict[str, Any]]]] = None,
+                 swing_landed_lines: Optional[dict[int, str]] = None) -> tuple[list[str], dict[str, int]]:
     combatant_lines = 0
     insert_before: dict[int, list[str]] = {}
     insert_after: dict[int, list[str]] = {}
@@ -1654,9 +1684,10 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
         if encounter.status in {"completed", "wipe"}:
             assert encounter.end_index is not None and encounter.end_timestamp is not None
             enc_group_size = group_size if group_size is not None else infer_encounter_group_size(events, encounter)
+            enc_difficulty = difficulty if difficulty is not None else infer_encounter_difficulty(enc_group_size)
             success = 1 if encounter.completed else 0
             insert_before.setdefault(encounter.start_index, []).append(
-                format_synthetic(events[encounter.start_index].timestamp_text or encounter.start_timestamp.strftime("%m/%d %H:%M:%S.%f")[:-3], "ENCOUNTER_START", encounter, difficulty, enc_group_size))
+                format_synthetic(events[encounter.start_index].timestamp_text or encounter.start_timestamp.strftime("%m/%d %H:%M:%S.%f")[:-3], "ENCOUNTER_START", encounter, enc_difficulty, enc_group_size))
             if companion_players:
                 present = {
                     guid for event in events[encounter.start_index:encounter.end_index + 1]
@@ -1669,7 +1700,7 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
                             f"{events[encounter.start_index].timestamp_text}  {payload}\n")
                         combatant_lines += 1
             insert_after.setdefault(encounter.end_index, []).append(
-                format_synthetic(events[encounter.end_index].timestamp_text or encounter.end_timestamp.strftime("%m/%d %H:%M:%S.%f")[:-3], "ENCOUNTER_END", encounter, difficulty, enc_group_size, success=success))
+                format_synthetic(events[encounter.end_index].timestamp_text or encounter.end_timestamp.strftime("%m/%d %H:%M:%S.%f")[:-3], "ENCOUNTER_END", encounter, enc_difficulty, enc_group_size, success=success))
 
     keep_indices: set[int] = set(range(len(events)))
     if purge:
@@ -1692,12 +1723,16 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
     output: list[str] = []
     retained = 0
     removed = 0
+    swing_landed_written = 0
     for idx, event in enumerate(events):
         if idx in insert_before:
             output.extend(insert_before[idx])
         if idx in keep_indices:
             output.append(event.output_line)
             retained += 1
+            if swing_landed_lines and idx in swing_landed_lines:
+                output.append(swing_landed_lines[idx])
+                swing_landed_written += 1
             if idx in insert_after:
                 output.extend(insert_after[idx])
         else:
@@ -1705,6 +1740,7 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
     return output, {"original_events_retained": retained, "original_events_removed": removed,
                     "synthetic_encounter_starts": sum(len(v) for v in insert_before.values()) - combatant_lines,
                     "combatant_info_lines": combatant_lines,
+                    "swing_landed_lines": swing_landed_written,
                     "synthetic_encounter_ends": sum(len(v) for v in insert_after.values())}
 
 
@@ -1740,7 +1776,7 @@ def main() -> int:
         help="Keep all events instead of purging outside encounter windows",
     )
     parser.add_argument("--definitions", type=Path, help="Optional JSON encounter definitions file")
-    parser.add_argument("--difficulty", type=int, default=1, help="Difficulty value written to synthetic encounter events (default: 1)")
+    parser.add_argument("--difficulty", type=int, default=None, help="Difficulty value written to synthetic encounter events (default: auto 3 for 10-man, 4 for 25-man)")
     parser.add_argument("--group-size", type=int, default=None,
                          help="Group size written to synthetic encounter events (default: auto-detect 10 vs 25)")
     parser.add_argument("--confirm-window-seconds", type=float, default=8.0,
@@ -1862,17 +1898,22 @@ def main() -> int:
             out_of_combat_reset_seconds=args.out_of_combat_reset_seconds,
             player_max_hp=player_max_hp,
         )
+    swing_landed_lines: Optional[dict[int, str]] = None
+    if companion_summary is not None:
+        swing_landed_lines = companion_summary.pop("swing_landed_lines", None)
     output_lines, output_counts = build_output(
         events, encounters, purge_enabled, args.pre_pull_seconds, args.post_pull_seconds,
         args.difficulty, args.group_size,
-        companion_players=None if args.no_combatant_info else companion_players)
+        companion_players=None if args.no_combatant_info else companion_players,
+        swing_landed_lines=swing_landed_lines)
 
     output_path.write_text("".join(output_lines), encoding="utf-8", newline="")
     diagnostics.update({
         "output": str(output_path), "diagnostics_report": str(report_path),
         "purge_enabled": purge_enabled, "name_normalization_enabled": normalize_enabled,
         "overheal_reconstruction_enabled": not args.no_overheal_reconstruction,
-        "zone_instance_id_used": zone_instance, "difficulty_written": args.difficulty,
+        "zone_instance_id_used": zone_instance,
+        "difficulty_written": args.difficulty if args.difficulty is not None else "auto",
         "zone_instance_ids_seen": sorted({x for x in zone_instances if x is not None}),
         "group_size_written": args.group_size if args.group_size is not None else "auto",
         "output_counts": output_counts,
@@ -1920,8 +1961,20 @@ def main() -> int:
                   f"companion covers {companion_summary['companion_range']}")
         print(
             f"Companion ACL enriched: {companion_summary['events_enriched']} events "
-            f"({companion_summary['units_matched']}/{companion_summary['units_in_companion']} units matched)"
+            f"({companion_summary['units_matched']}/{companion_summary['units_in_companion']} units matched, "
+            f"{output_counts['swing_landed_lines']} SWING_DAMAGE_LANDED emitted)"
         )
+        for enc in encounters:
+            if enc.status not in {"completed", "wipe"} or enc.end_index is None:
+                continue
+            enc_hp_events = 0
+            for ev in events[enc.start_index:enc.end_index + 1]:
+                if ev.fields and ev.event_type in ACL_EVENT_BASE_INDEX:
+                    acl_base = ACL_EVENT_BASE_INDEX[ev.event_type][0]
+                    if len(ev.fields) > acl_base + 3 and ev.fields[acl_base].startswith("Player-") and ev.fields[acl_base + 3] not in ("0", ""):
+                        enc_hp_events += 1
+            if enc_hp_events == 0:
+                print(f"  WARNING: {enc.name} ({enc.status}) has 0 player HP samples — did you /reload before running the parser?")
     if overheal_summary is not None:
         print(
             f"Overhealing reconstructed: {overheal_summary['heals_rewritten']} heals rewritten | "

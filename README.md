@@ -56,6 +56,7 @@ Copy `config.example.json` to `config.json` and edit your paths:
 ```
 - If `log_dir` is empty, it defaults to `<wow_dir>\_classic_\Logs`.
 - If `companion_data` is empty, the parser looks for `WTF\Account\*\SavedVariables\CrusaderLogTracker.lua` next to the `Logs` folder and runs standalone if there is none.
+- **Important:** WoW only writes `CrusaderLogTracker.lua` to disk on `/reload` or logout. Run `/reload` in-game before running the parser (and do not run `/clt clear` until after processing).
 
 ### 3. Environment variables
 - `CRUSADER_WOW_DIR` — WoW client root (uses `<CRUSADER_WOW_DIR>\_classic_\Logs`)

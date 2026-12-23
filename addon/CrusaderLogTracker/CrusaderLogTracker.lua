@@ -298,7 +298,7 @@ local function setTracking(active)
 end
 
 for _, event in ipairs({ "ADDON_LOADED", "PLAYER_REGEN_DISABLED", "PLAYER_LOGOUT",
-    "INSPECT_READY", "INSPECT_TALENT_READY" }) do
+    "INSPECT_READY", "INSPECT_TALENT_READY", "COMBAT_LOG_EVENT_UNFILTERED" }) do
     pcall(frame.RegisterEvent, frame, event) -- event names differ between client builds
 end
 
@@ -317,6 +317,13 @@ frame:SetScript("OnEvent", function(_, event, arg1)
         onInspectReady(arg1)
     elseif event == "INSPECT_TALENT_READY" then
         onInspectReady(nil)
+    elseif event == "COMBAT_LOG_EVENT_UNFILTERED" and CombatLogGetCurrentEventInfo then
+        local _, subevent, _, srcGuid, srcName, _, _, dstGuid = CombatLogGetCurrentEventInfo()
+        if subevent == "SPELL_SUMMON" and srcGuid and dstGuid and srcGuid:sub(1, 7) == "Player-" and dstGuid ~= "" then
+            if CrusaderLogTrackerDB and CrusaderLogTrackerDB.pets then
+                CrusaderLogTrackerDB.pets[dstGuid] = srcGuid .. "~" .. (srcName or "")
+            end
+        end
     end
 end)
 
