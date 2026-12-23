@@ -1,8 +1,12 @@
 ## Interface: 20503
 ## Title: CrusaderRaidTools
-## Notes: Raid Leader cooldown tracker (survives /reload & crashes) and food/flask/buff auditor for TBC Classic 2.5.3.
+## Notes: Raid cooldown tracker with confirmed spells, plus food, flask and buff check.
 ## Author: pvent
-## Version: 1.0.0
+## Version: 2.0.0
 ## SavedVariables: CrusaderRaidToolsDB
 
-CrusaderRaidTools.lua
+Data.lua
+Core.lua
+Tracker.lua
+Readiness.lua
+Options.lua
