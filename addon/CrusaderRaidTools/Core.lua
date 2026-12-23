@@ -11,6 +11,14 @@ local MAX_LOG, MAX_SNAPSHOTS = 300, 100
 ns.byKey, ns.byId, ns.byName = {}, {}, {}
 ns.roster, ns.byGuid = {}, {}
 
+-- Other files add their own event handlers and once-per-second jobs here.
+local extra, jobs = {}, {}
+function ns.On(event, fn)
+    extra[event] = extra[event] or {}
+    table.insert(extra[event], fn)
+end
+function ns.Every(fn) jobs[#jobs + 1] = fn end
+
 function ns.Say(text)
     DEFAULT_CHAT_FRAME:AddMessage("|cff4fc3f7CrusaderRaidTools|r " .. text)
 end
@@ -52,7 +60,7 @@ end
 local function initDB()
     if type(CrusaderRaidToolsDB) ~= "table" then CrusaderRaidToolsDB = {} end
     local db = CrusaderRaidToolsDB
-    for _, field in ipairs({ "cds", "known", "log", "snapshots", "oils", "settings", "enabled", "order", "pos" }) do
+    for _, field in ipairs({ "cds", "known", "log", "snapshots", "oils", "breaks", "blessFor", "settings", "enabled", "order", "pos" }) do
         if type(db[field]) ~= "table" then db[field] = {} end
     end
     for k, v in pairs(ns.DEFAULTS) do
@@ -345,6 +353,8 @@ end
 
 local function sendCD(guid, key, left, duration)
     send(string.format("C~%s~%s~%d~%d", guid, key, left + 0.5, duration + 0.5))
+    local cd = left > 0 and ns.db.cds[guid] and ns.db.cds[guid][key]
+    if cd and cd.target then send(string.format("T~%s~%s~%s", guid, key, cd.target)) end
 end
 
 local function sendOwnState()
@@ -423,6 +433,10 @@ local function onAddonMessage(msg, sender)
         elseif fromOwner or ns.Remaining(guid, key) == 0 then
             ns.SetCD(guid, key, left, duration)
         end
+    elseif kind == "T" then
+        local key, target = rest:match("^(%u+)~([^~|]+)$")
+        local cd = key and ns.Remaining(guid, key) > 0 and ns.db.cds[guid][key]
+        if cd and (fromOwner or not cd.target) then cd.target = target end
     end
 end
 
@@ -430,8 +444,8 @@ end
 
 function ns.SetCD(guid, key, left, duration, target)
     ns.db.cds[guid] = ns.db.cds[guid] or {}
-    local old = ns.db.cds[guid][key]
-    ns.db.cds[guid][key] = { s = ns.Now() - (duration - left), d = duration, target = target or (old and old.target) }
+    local old = ns.Remaining(guid, key) > 0 and ns.db.cds[guid][key] -- an old target belongs to the old cast
+    ns.db.cds[guid][key] = { s = ns.Now() - (duration - left), d = duration, target = target or (old and old.target) or nil }
 end
 
 function ns.ClearCD(guid, key)
@@ -448,7 +462,11 @@ local function onCast(guid, sp, target)
     local m = ns.byGuid[guid]
     if not m or m.class ~= sp.class then return end
     local left, duration = ns.Remaining(guid, sp.key)
-    if left > 0 and duration - left < 10 then return end -- same cast seen through a second event
+    if left > 0 and duration - left < 10 then -- same cast seen through a second event
+        local cd = ns.db.cds[guid][sp.key]
+        cd.target = cd.target or target
+        return
+    end
     ns.SetKnown(guid, sp.key, true, "cast")
     duration = ns.Duration(guid, sp)
     ns.db.cds[guid] = ns.db.cds[guid] or {}
@@ -479,19 +497,20 @@ end
 
 -- Other players' weapons cannot be read, so remember who was seen applying an oil or stone.
 local function trackOil(event, srcGuid, dstGuid, spellId, enchant)
-    if event == "SPELL_CAST_SUCCESS" and ns.OILS[spellId] then
+    if event == "SPELL_CAST_SUCCESS" and srcGuid and ns.OILS[spellId] then
         ns.db.oils[srcGuid] = { t = ns.Now(), id = spellId }
-    elseif event == "ENCHANT_APPLIED" and ns.byGuid[dstGuid] and type(enchant) == "string"
+    elseif event == "ENCHANT_APPLIED" and dstGuid and ns.byGuid[dstGuid] and type(enchant) == "string"
         and (enchant:find("Oil") or enchant:find("Sharp") or enchant:find("Weight")) then
         ns.db.oils[dstGuid] = { t = ns.Now(), id = ns.db.oils[dstGuid] and ns.db.oils[dstGuid].id }
-    elseif event == "ENCHANT_REMOVED" then
+    elseif event == "ENCHANT_REMOVED" and dstGuid then
         ns.db.oils[dstGuid] = nil
     end
 end
 
 local function onCombatLog()
-    local _, event, _, srcGuid, _, _, _, dstGuid, dstName, _, _, spellId, spellName = CombatLogGetCurrentEventInfo()
+    local _, event, _, srcGuid, srcName, _, _, dstGuid, dstName, _, _, spellId, spellName = CombatLogGetCurrentEventInfo()
     trackOil(event, srcGuid, dstGuid, spellId, spellId)
+    ns.TrackBreaks(event, srcGuid, srcName, dstGuid, dstName, spellId, spellName)
     if event ~= "SPELL_CAST_SUCCESS" and event ~= "SPELL_RESURRECT" then return end
     local sp = ns.byId[spellId] or ns.byName[spellName]
     if not sp or (event == "SPELL_RESURRECT" and sp.key ~= "REB") then return end
@@ -511,11 +530,14 @@ local function bossEngaged()
     end
 end
 
+-- Some bosses only join later (Kael'thas after his advisors), so keep looking until one is found.
+local lookForBoss = false
 local function snapshotPull()
     if not IsInRaid() then return end
     ns.UpdateRoster()
     local boss = bossEngaged()
     if not boss then return end
+    lookForBoss = false
     local snaps = ns.db.snapshots
     local last = snaps[#snaps]
     if last and last.boss == boss and ns.Now() - last.t < 60 then return end
@@ -561,7 +583,8 @@ local handlers = {
     CHAT_MSG_ADDON = function(prefix, msg, _, sender)
         if prefix == PREFIX then onAddonMessage(msg, sender) end
     end,
-    PLAYER_REGEN_DISABLED = function() C_Timer.After(2, snapshotPull) end,
+    PLAYER_REGEN_DISABLED = function() lookForBoss = true end,
+    PLAYER_REGEN_ENABLED = function() lookForBoss = false end,
     UI_ERROR_MESSAGE = function()
         if pendingGuid and GetTime() - pendingAt < 1 then
             inspectFailed(pendingGuid)
@@ -584,12 +607,18 @@ local function onUpdate(_, elapsed)
         slow = 0
         inspectNext()
         ns.RefreshReadiness()
+        if lookForBoss then snapshotPull() end
+        for _, job in ipairs(jobs) do job() end
     end
 end
 
 frame:RegisterEvent("ADDON_LOADED")
 frame:SetScript("OnEvent", function(_, event, ...)
-    if event ~= "ADDON_LOADED" then handlers[event](...) return end
+    if event ~= "ADDON_LOADED" then
+        if handlers[event] then handlers[event](...) end
+        for _, fn in ipairs(extra[event] or {}) do fn(...) end
+        return
+    end
     if ... ~= ADDON then return end
     frame:UnregisterEvent("ADDON_LOADED")
     initSpells()
@@ -602,6 +631,7 @@ frame:SetScript("OnEvent", function(_, event, ...)
     ns.CreateTracker()
     ns.CreateMinimapButton()
     for name in pairs(handlers) do pcall(frame.RegisterEvent, frame, name) end
+    for name in pairs(extra) do pcall(frame.RegisterEvent, frame, name) end
     frame:SetScript("OnUpdate", onUpdate)
     ns.Say("loaded. |cffffff00/crt|r options, |cffffff00/crt help|r for all commands.")
 end)
@@ -621,6 +651,14 @@ local commands = {
     check = function(arg)
         if arg == "raid" then ns.PostReadiness() else ns.ShowReadiness() end
     end,
+    buffs = function()
+        ns.set.buffList = not ns.set.buffList
+        ns.Say(ns.set.buffList and "Buff list on. It appears out of combat when someone in your group needs a buff you can cast." or "Buff list off.")
+        ns.RefreshBuffs()
+    end,
+    cc = function() ns.ShowBreaks() end,
+    invite = function() ns.InviteGuild() end,
+    words = function(arg) ns.SetInviteWords(arg) end,
     sync = function()
         requestSync()
         ns.Say("Asked the group for cooldowns.")
@@ -652,7 +690,7 @@ local commands = {
         ReloadUI()
     end,
     help = function()
-        ns.Say("/crt - options | show | lock | test | check [raid] | log | history | sync | clear | reset")
+        ns.Say("/crt - options | show | lock | test | check [raid] | buffs | cc | invite | words | log | history | sync | clear | reset")
     end,
 }
 

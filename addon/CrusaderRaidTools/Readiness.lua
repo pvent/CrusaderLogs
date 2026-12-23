@@ -52,10 +52,13 @@ local function checkMember(m, expected)
     if not m.isPlayer and not UnitIsVisible(m.unit) then r.skip = "Too far away" return r end
     local found = {}
     for i = 1, 40 do
-        local name, icon, _, _, _, expires, _, _, _, id = UnitBuff(m.unit, i)
+        local name, icon, _, _, _, expires, source, _, _, id = UnitBuff(m.unit, i)
         if not name then break end
         local slot = blessingOf[id] or blessingOf[name]
         if slot and not r.blessings[slot] then r.blessings[slot], r.blessCount = true, r.blessCount + 1 end
+        if slot and source and UnitIsUnit(source, "player") then
+            r.myBless, r.myBlessLeft = slot, expires and expires > 0 and expires - GetTime() or nil
+        end
         for key, set in pairs(sets) do
             if set[id] or set[name] then
                 found[key] = true

@@ -189,8 +189,15 @@ local function behaviourPage(p)
     toggle(p, 0, -172, "Show who a spell was used on", "showTargets")
     toggle(p, 225, -172, "Weapon oils in raid check", "trackOils")
 
+    toggle(p, 0, -196, "List of players needing my buffs", "buffList")
+    picker(p, 0, -230, "Crowd control breaks in chat", "ccBreaks", function()
+        return { { "off", "Off" }, { "self", "Only to me" }, { "group", "To the group" } }
+    end)
+    local breaks = ns.TextButton(p, "Show breaks", 100, function() ns.ShowBreaks() end)
+    breaks:SetPoint("TOPLEFT", 225, -244)
+
     local info = ns.Text(p, 11)
-    info:SetPoint("TOPLEFT", 0, -214)
+    info:SetPoint("TOPLEFT", 0, -286)
     info:SetWidth(430)
     info:SetWordWrap(true)
     info:SetTextColor(0.6, 0.66, 0.72)
@@ -198,6 +205,27 @@ local function behaviourPage(p)
         local done, total = ns.TalentProgress()
         info:SetText(string.format("Talents confirmed: %d of %d.\n\nTalent spells such as Pain Suppression, Mana Tide or Last Stand "
             .. "appear once a player has been inspected (close by, out of combat), uses the spell, or runs this addon too.", done, total))
+    end)
+end
+
+local function groupPage(p)
+    toggle(p, 0, 0, "Auto-invite on keyword", "autoInvite")
+    toggle(p, 225, 0, "Only guild members", "inviteGuildOnly")
+    toggle(p, 0, -34, "Auto-assist by guild rank", "autoAssist")
+    picker(p, 225, -30, "Assist for", "assistRank", ns.GuildRanks)
+    picker(p, 225, -80, "Guild invite for", "inviteRank", ns.GuildRanks)
+    local button = ns.TextButton(p, "Invite guild now", 130, function() ns.InviteGuild() end)
+    button:SetPoint("TOPLEFT", 0, -94)
+
+    local info = ns.Text(p, 11)
+    info:SetPoint("TOPLEFT", 0, -140)
+    info:SetWidth(430)
+    info:SetWordWrap(true)
+    info:SetTextColor(0.6, 0.66, 0.72)
+    onRefresh(function()
+        info:SetText("Keywords, in a whisper or guild chat: |cffffffff" .. ns.set.inviteWords .. "|r (change with /crt words)\n\n"
+            .. "Inviting needs leader or assistant. The party becomes a raid when it gets too big. "
+            .. "Assist needs you as leader and is given once per raid, so you can take it away again.")
     end)
 end
 
@@ -211,15 +239,15 @@ local function selectTab(index)
 end
 
 local function create()
-    win = ns.Window("CrusaderRaidToolsOptions", "CrusaderRaidTools options", 480, 500)
+    win = ns.Window("CrusaderRaidToolsOptions", "CrusaderRaidTools options", 480, 530)
     ns.RestorePosition(win, "CrusaderRaidToolsOptions", "CENTER", 0, 0)
-    for i, def in ipairs({ { "Spells", spellsPage }, { "Look", looksPage }, { "Behaviour", behaviourPage } }) do
+    for i, def in ipairs({ { "Spells", spellsPage }, { "Look", looksPage }, { "Behaviour", behaviourPage }, { "Group", groupPage } }) do
         local page = CreateFrame("Frame", nil, win)
         page:SetPoint("TOPLEFT", 20, -66)
         page:SetPoint("BOTTOMRIGHT", -20, 10)
         pages[i] = page
-        tabs[i] = ns.TextButton(win, def[1], 90, function() selectTab(i) end)
-        tabs[i]:SetPoint("TOPLEFT", 20 + (i - 1) * 94, -34)
+        tabs[i] = ns.TextButton(win, def[1], 78, function() selectTab(i) end)
+        tabs[i]:SetPoint("TOPLEFT", 20 + (i - 1) * 82, -34)
         def[2](page)
     end
     local test = ns.TextButton(win, "Test mode", 80, function() SlashCmdList["CRUSADERRAIDTOOLS"]("test") end)

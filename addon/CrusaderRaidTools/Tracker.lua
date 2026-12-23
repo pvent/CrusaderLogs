@@ -277,6 +277,7 @@ local function drawRow(row, e, width)
     styleText(row.name, s.fontSize)
     styleText(row.status, s.fontSize)
     local target = s.showTargets and e.sp.showTarget and e.left > 0 and e.target
+    if target == e.m.name then target = "self" end
     row.name:SetText(target and (e.m.name .. " |cffb0b8c0> " .. target .. "|r") or e.m.name)
     if s.classNames then row.name:SetTextColor(color.r, color.g, color.b) else row.name:SetTextColor(1, 1, 1) end
     local text, r, g, b = ns.StatusText(e)

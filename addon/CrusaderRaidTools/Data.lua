@@ -7,7 +7,7 @@ local _, ns = ...
 -- cd            : fallback; the client's own base cooldown is preferred when it reports one.
 ns.SPELLS = {
     { key = "INN", name = "Innervate", ids = { 29166 }, class = "DRUID", level = 40, cd = 360, on = true, showTarget = true },
-    { key = "REB", name = "Rebirth", ids = { 26994, 20748, 20747, 20742, 20739, 20484 }, class = "DRUID", level = 20, cd = 1200, on = true },
+    { key = "REB", name = "Rebirth", ids = { 26994, 20748, 20747, 20742, 20739, 20484 }, class = "DRUID", level = 20, cd = 1200, on = true, showTarget = true },
     { key = "SS", name = "Soulstone", ids = { 27239, 20765, 20764, 20763, 20762, 20707 }, class = "WARLOCK", level = 18, cd = 1800, on = true,
       showTarget = true, item = true, create = { 27238, 20757, 20756, 20755, 20752, 693 } },
     { key = "BL", name = "Bloodlust", ids = { 2825 }, class = "SHAMAN", level = 70, cd = 600, on = true, faction = "Horde" },
@@ -15,18 +15,18 @@ ns.SPELLS = {
     { key = "ANKH", name = "Reincarnation", ids = { 20608, 21169 }, class = "SHAMAN", level = 30, cd = 3600, on = true, whenDead = true,
       mod = { name = "Improved Reincarnation", 600, 1200 } },
     { key = "MT", name = "Mana Tide Totem", ids = { 16190 }, class = "SHAMAN", level = 40, cd = 300, on = true, talent = true },
-    { key = "PS", name = "Pain Suppression", ids = { 33206 }, class = "PRIEST", level = 50, cd = 120, on = true, talent = true },
-    { key = "PI", name = "Power Infusion", ids = { 10060 }, class = "PRIEST", level = 40, cd = 180, on = true, talent = true },
-    { key = "FW", name = "Fear Ward", ids = { 6346 }, class = "PRIEST", level = 20, cd = 180, on = true },
+    { key = "PS", name = "Pain Suppression", ids = { 33206 }, class = "PRIEST", level = 50, cd = 120, on = true, showTarget = true, talent = true },
+    { key = "PI", name = "Power Infusion", ids = { 10060 }, class = "PRIEST", level = 40, cd = 180, on = true, showTarget = true, talent = true },
+    { key = "FW", name = "Fear Ward", ids = { 6346 }, class = "PRIEST", level = 20, cd = 180, on = true, showTarget = true },
     { key = "SW", name = "Shield Wall", ids = { 871 }, class = "WARRIOR", level = 28, cd = 1800, on = true,
       mod = { name = "Improved Disciplines", 240, 420, 600 } },
     { key = "LS", name = "Last Stand", ids = { 12975 }, class = "WARRIOR", level = 20, cd = 480, on = true, talent = true },
-    { key = "BOP", name = "Blessing of Protection", ids = { 10278, 5599, 1022 }, class = "PALADIN", level = 10, cd = 300, on = true,
+    { key = "BOP", name = "Blessing of Protection", ids = { 10278, 5599, 1022 }, class = "PALADIN", level = 10, cd = 300, on = true, showTarget = true,
       mod = { name = "Guardian's Favor", id = 20174, 60, 120 } },
-    { key = "LOH", name = "Lay on Hands", ids = { 27154, 10310, 2800, 633 }, class = "PALADIN", level = 10, cd = 3600, on = true,
+    { key = "LOH", name = "Lay on Hands", ids = { 27154, 10310, 2800, 633 }, class = "PALADIN", level = 10, cd = 3600, on = true, showTarget = true,
       mod = { name = "Improved Lay on Hands", id = 20234, 600, 1200 } },
-    { key = "DI", name = "Divine Intervention", ids = { 19752 }, class = "PALADIN", level = 30, cd = 3600, on = true },
-    { key = "MD", name = "Misdirection", ids = { 34477 }, class = "HUNTER", level = 70, cd = 120, on = true },
+    { key = "DI", name = "Divine Intervention", ids = { 19752 }, class = "PALADIN", level = 30, cd = 3600, on = true, showTarget = true },
+    { key = "MD", name = "Misdirection", ids = { 34477 }, class = "HUNTER", level = 70, cd = 120, on = true, showTarget = true },
     { key = "TRQ", name = "Tranquility", ids = { 26983, 9863, 9862, 8918, 740 }, class = "DRUID", level = 30, cd = 600, on = false },
     { key = "CR", name = "Challenging Roar", ids = { 5209 }, class = "DRUID", level = 28, cd = 600, on = false },
     { key = "CS", name = "Challenging Shout", ids = { 1161 }, class = "WARRIOR", level = 26, cd = 600, on = false },
@@ -44,6 +44,16 @@ ns.FOOD = { 19705 }
 
 -- One slot per blessing: single and greater version share it.
 ns.BLESSINGS = { { 20217, 25898 }, { 19740, 25782 }, { 19742, 25894 }, { 1038, 25895 }, { 19977, 25890 }, { 20911, 25899 } }
+
+-- Blessing slots to offer per class, best first (1 Kings, 2 Might, 3 Wisdom, 4 Salvation, 5 Light, 6 Sanctuary).
+ns.BLESSING_ORDER = {
+    WARRIOR = { 1, 2, 5, 6 }, ROGUE = { 4, 2, 1, 5 }, HUNTER = { 4, 2, 1, 3, 5 },
+    DEFAULT = { 4, 1, 3, 5 }, PALADIN = { 1, 3, 2, 5 }, DRUID = { 1, 3, 2, 5 },
+}
+
+-- Control that ends on damage: Polymorph (and variants), Shackle, Freezing Trap, Hibernate, Sap,
+-- Repentance, Wyvern Sting, Seduction, Blind.
+ns.CROWD_CONTROL = { 12826, 28271, 28272, 10955, 14309, 18658, 11297, 20066, 27068, 6358, 2094 }
 
 -- Spells cast when a weapon oil is applied; they last an hour.
 ns.OIL_SECONDS = 3600
@@ -69,6 +79,8 @@ ns.DEFAULTS = {
     showTitle = true, groupHeaders = false, growUp = false, classNames = true, showBars = true,
     showUnknown = false, hideReady = false, hideOffline = false, readyFirst = true,
     readyText = "Ready", announceCasts = "off", readyCheck = true, autoCombatLog = true, showTargets = true, trackOils = true, onlyMine = false, minimap = true, minimapAngle = 210,
+    buffList = true, ccBreaks = "self",
+    autoInvite = false, inviteWords = "inv invite", inviteGuildOnly = true, inviteRank = 3, autoAssist = false, assistRank = 1,
 }
 
 ns.FONTS = {

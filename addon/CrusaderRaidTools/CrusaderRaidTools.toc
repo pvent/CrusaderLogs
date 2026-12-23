@@ -2,11 +2,14 @@
 ## Title: CrusaderRaidTools
 ## Notes: Raid cooldown tracker with confirmed spells, plus food, flask and buff check.
 ## Author: pvent
-## Version: 2.1.0
+## Version: 2.2.0
 ## SavedVariables: CrusaderRaidToolsDB
 
 Data.lua
 Core.lua
 Tracker.lua
 Readiness.lua
+Buffs.lua
+Breaks.lua
+Invites.lua
 Options.lua
