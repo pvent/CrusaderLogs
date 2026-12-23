@@ -71,3 +71,14 @@ python clean_tbc_logs.py "<raw log>" -o tbc-ids.txt --difficulty 176
 | Combat event examples, summon count, guardian tooltips | Linking guardians to owners |
 
 Single tests: `/posprobe all`, `move`, `cleu`, `scan`. `/posprobe clear` deletes the results.
+
+## Next steps after the raid
+
+1. **Share the collected files** — raw combat log plus the three SavedVariables files (`CrusaderPositionProbe.lua`, `CrusaderLogTracker.lua`, `CrusaderRaidTools.lua`).
+2. **Review position probe results** — check which position/facing/map functions returned real coordinates inside the raid, whether raid positions updated over time, and whether any custom functions appeared in the API scan. This decides whether client-side replay positioning is possible.
+3. **Compare Warcraft Logs kill tags** — check the two uploads (default `3`/`4` vs `--difficulty 175`/`176`) and the boss events recorded by the probe to see what fixes `partial: 1`.
+4. **Verify overhealing** — compare the probe's real HP before/after heals against the parser's reconstructed overhealing.
+5. **Check guardian owners** — compare tooltip owner lines and summon counts against unmapped pets (like water elementals).
+6. **Review `CrusaderRaidTools`** — note whether cooldowns showed for the right players, survived `/reload`, synced between two users, and whether food/flask/buff checks were accurate.
+7. **Follow up with the Chronicle owner** — ask which client (2.4.3 vs 2.5.3) the replay came from and whether he can share the 2.5.3 companion test version.
+
