@@ -235,17 +235,9 @@ def build_output_path(
     else:
         target_dir = input_path.parent
     if raid_day is not None:
-        target_dir = target_dir / f"Raid {raid_day:%Y-%m-%d}"
+        return target_dir / f"Raid {raid_day:%Y-%m-%d}" / f"{raid_day:%Y-%m-%d}{input_path.suffix}"
 
-    tags = [
-        "purged" if purge_enabled else "full",
-        "norm" if normalize_names else "nonorm",
-    ]
-    if pet_rewrites > 0:
-        tags.append("pets")
-
-    suffix_tag = "_" + "_".join(tags)
-    return target_dir / f"{input_path.stem}{suffix_tag}{input_path.suffix}"
+    return target_dir / f"{input_path.stem}_clean{input_path.suffix}"
 
 
 def parse_timestamp(text: str, current_day: Optional[datetime]) -> tuple[datetime, datetime]:
@@ -2019,6 +2011,10 @@ def main() -> int:
                          help="Do not write the HTML raid report next to the output log")
     parser.add_argument("--awards", action=argparse.BooleanOptionalAction, default=True,
                          help="Write a fun one-page raid awards summary, with a PNG picture if Edge or Chrome is installed")
+    parser.add_argument("--publish", action="store_true",
+                         help="Publish report and awards to the GitHub Pages branch")
+    parser.add_argument("--pages-branch", default="pages",
+                         help="GitHub Pages branch name used by --publish (default: pages)")
     parser.add_argument("--no-absorb-reconstruction", action="store_true",
                          help="Do not add SPELL_ABSORBED lines that credit shields to their caster")
     parser.add_argument("--no-self-damage-heuristics", action="store_true",
@@ -2104,15 +2100,17 @@ def main() -> int:
     )
     # The first boss decides the day, so a raid that runs past midnight stays together.
     raid_start = encounters[0].start_timestamp if encounters else next((e.timestamp for e in events if e.timestamp is not None), None)
+    resolved_day = raid_date(raid_start, input_path) if raid_start else None
     output_path = build_output_path(
         input_path=input_path,
         explicit_output=args.output,
         purge_enabled=purge_enabled,
         normalize_names=normalize_enabled,
         pet_rewrites=diagnostics["pet_event_rewrites"],
-        raid_day=raid_date(raid_start, input_path) if raid_start else None,
+        raid_day=resolved_day,
     )
-    report_path = output_path.with_suffix(output_path.suffix + ".diagnostics.json")
+    in_day_folder = output_path.parent.name.startswith("Raid ")
+    report_path = output_path.parent / "diagnostics.json" if in_day_folder else output_path.with_suffix(".diagnostics.json")
     companion_summary: Optional[dict[str, Any]] = None
     if companion_path is not None:
         snapshots = load_companion_snapshots(companion_path)
@@ -2150,8 +2148,10 @@ def main() -> int:
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text("".join(output_lines), encoding="utf-8", newline="")
-    raid_report_path = output_path.with_suffix(".report.html")
-    awards_path, awards_picture = output_path.with_suffix(".awards.html"), None
+    raid_report_path = output_path.parent / "report.html" if in_day_folder else output_path.with_suffix(".report.html")
+    awards_path = output_path.parent / "awards.html" if in_day_folder else output_path.with_suffix(".awards.html")
+    awards_picture = None
+    published_url = None
     player_classes = {info["name"]: info["class"] for info in diagnostics["inferred_player_classes"].values()}
     if not args.no_report or args.awards:
         from raid_report import analyse, build_page
@@ -2163,6 +2163,22 @@ def main() -> int:
             awards_picture = write_awards(
                 awards_path, events, report_data, player_classes, f"{raid_start.day} {raid_start:%B}" if raid_start else resolved_input.name, DAMAGE_AMOUNT_FIELD_INDEX,
             )
+    if args.publish:
+        from publish_pages import publish_to_pages
+        kills = sum(e.completed for e in encounters)
+        wipes = sum(e.status == "wipe" for e in encounters)
+        day_label = f"{resolved_day:%Y-%m-%d}" if resolved_day else output_path.stem
+        published_url = publish_to_pages(
+            Path(__file__).resolve().parent,
+            day_label,
+            {
+                "report.html": raid_report_path if not args.no_report else None,
+                "awards.html": awards_path if args.awards else None,
+                "awards.png": awards_picture,
+            },
+            summary=f"{kills} kills, {wipes} wipes",
+            branch=args.pages_branch,
+        )
     companion_instances = load_companion_instances(companion_path) if companion_path is not None else []
     diagnostics.update({
         "output": str(output_path), "diagnostics_report": str(report_path),
@@ -2269,6 +2285,8 @@ def main() -> int:
     if args.awards:
         print(f"Raid awards: {awards_path}")
         print(f"Raid awards picture: {awards_picture or 'not made, needs Edge or Chrome'}")
+    if published_url:
+        print(f"Published: {published_url}")
     if diagnostics["malformed_lines"]:
         print("WARNING: malformed lines were preserved as-is; inspect diagnostics.")
     return 0

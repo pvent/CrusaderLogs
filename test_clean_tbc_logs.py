@@ -429,7 +429,7 @@ class ReportedIssueTests(unittest.TestCase):
         day = raid_date(datetime(2026, 12, 31, 20, 0), log)  # parsed logs always say 2026
         self.assertEqual(day.year, 2026)
         self.assertEqual(raid_date(datetime(2026, 1, 1, 0, 10), log).year, 2027)
-        name = "WoWCombatLog-1_purged_norm.txt"
+        name = "2026-12-31.txt"
         def path(output):
             return build_output_path(log, output, True, True, 0, day)
         self.assertEqual(path(None), self.dir / "Raid 2026-12-31" / name)

@@ -96,10 +96,10 @@ Every run writes into one folder per raid day, next to the combat log or inside 
 
 ```
 Logs\Raid 2026-12-23\
-  WoWCombatLog-..._purged_norm_pets.txt                    upload this one to Warcraft Logs
-  WoWCombatLog-..._purged_norm_pets.report.html            raid report
-  WoWCombatLog-..._purged_norm_pets.awards.html / .png     raid awards
-  WoWCombatLog-..._purged_norm_pets.txt.diagnostics.json   technical details
+  2026-12-23.txt       upload this one to Warcraft Logs
+  report.html          raid report
+  awards.html / .png   raid awards
+  diagnostics.json     technical details
 ```
 
 The day is that of the first boss, so a raid past midnight stays in one folder. Several logs from one day share it.
@@ -116,6 +116,8 @@ The day is that of the first boss, so a raid past midnight stays in one folder. 
 | `--no-report` | `False` | Do not write the HTML raid report |
 | `-o`, `--output` | *(next to the log)* | Folder for the raid folders, or an exact output file |
 | `--no-awards` | `False` | Do not write the raid awards page and picture |
+| `--publish` | `False` | Publish report and awards to the GitHub Pages branch (`pages`) |
+| `--pages-branch` | `pages` | Branch used by `--publish` |
 | `--no-absorb-reconstruction` | `False` | Do not credit shields to their caster |
 | `--no-overheal-reconstruction` | `False` | Disable HP-deficit overhealing calculation |
 | `--no-self-damage-heuristics` | `False` | Disable Life Tap / SW:D / Bloodrage HP-cost heuristics |
