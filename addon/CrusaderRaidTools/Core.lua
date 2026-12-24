@@ -60,7 +60,7 @@ end
 local function initDB()
     if type(CrusaderRaidToolsDB) ~= "table" then CrusaderRaidToolsDB = {} end
     local db = CrusaderRaidToolsDB
-    for _, field in ipairs({ "cds", "known", "log", "snapshots", "oils", "breaks", "blessFor", "settings", "enabled", "order", "pos" }) do
+    for _, field in ipairs({ "cds", "known", "log", "snapshots", "oils", "breaks", "blessFor", "unknownBuffs", "settings", "enabled", "order", "pos" }) do
         if type(db[field]) ~= "table" then db[field] = {} end
     end
     for k, v in pairs(ns.DEFAULTS) do
@@ -510,6 +510,7 @@ end
 local function onCombatLog()
     local _, event, _, srcGuid, srcName, _, _, dstGuid, dstName, _, _, spellId, spellName = CombatLogGetCurrentEventInfo()
     trackOil(event, srcGuid, dstGuid, spellId, spellId)
+    if event == "UNIT_DIED" then ns.BossDied(dstName) end
     ns.TrackBreaks(event, srcGuid, srcName, dstGuid, dstName, spellId, spellName)
     if event ~= "SPELL_CAST_SUCCESS" and event ~= "SPELL_RESURRECT" then return end
     local sp = ns.byId[spellId] or ns.byName[spellName]
@@ -532,18 +533,49 @@ end
 
 -- Some bosses only join later (Kael'thas after his advisors), so keep looking until one is found.
 local lookForBoss = false
-local function snapshotPull()
+local active, lastBoss, quiet -- running fight, boss engaged most recently, seconds without combat
+local died = {}
+local function snapshotPull(name)
     if not IsInRaid() then return end
     ns.UpdateRoster()
-    local boss = bossEngaged()
+    local boss = name or bossEngaged()
     if not boss then return end
     lookForBoss = false
+    if active then -- the game's own name is better than whichever boss was targeted first
+        active.boss = name or active.boss
+        return
+    end
     local snaps = ns.db.snapshots
     local last = snaps[#snaps]
     if last and last.boss == boss and ns.Now() - last.t < 60 then return end
-    snaps[#snaps + 1] = { t = ns.Now(), boss = boss, lines = ns.ReadinessReport() }
+    active, lastBoss, quiet = { t = ns.Now(), boss = boss, lines = ns.ReadinessReport() }, boss, 0
+    wipe(died)
+    snaps[#snaps + 1] = active
     while #snaps > MAX_SNAPSHOTS do table.remove(snaps, 1) end
+    ns.RememberUnknownBuffs()
 end
+
+local function finishPull(result)
+    if not active then return end
+    active.result, active.length = result, ns.Now() - active.t - (quiet or 0)
+    active = nil
+end
+
+-- Without boss events from the server: the fight is over once nobody has been in combat for 5 seconds.
+-- It was a kill if the boss engaged last has died, so a dead advisor or guard is not enough.
+local function watchPull()
+    if not active then return end
+    local engaged = bossEngaged()
+    if engaged then lastBoss, died[engaged] = engaged, nil end
+    local dead = 0
+    for _, m in ipairs(ns.roster) do
+        if UnitAffectingCombat(m.unit) then quiet = 0 return end
+        if m.dead then dead = dead + 1 end
+    end
+    quiet = quiet + 1
+    if quiet >= 5 then finishPull(died[lastBoss] and dead < #ns.roster and "kill" or "wipe") end
+end
+ns.Every(watchPull)
 
 ---------------------------------------------------------------- events
 
@@ -559,6 +591,10 @@ local function checkAutoCombatLog()
             ns.Say("Combat logging started automatically.")
         end
     end
+end
+
+function ns.BossDied(name)
+    if active and name then died[name] = true end
 end
 
 local handlers = {
@@ -585,6 +621,8 @@ local handlers = {
     end,
     PLAYER_REGEN_DISABLED = function() lookForBoss = true end,
     PLAYER_REGEN_ENABLED = function() lookForBoss = false end,
+    ENCOUNTER_START = function(_, name) snapshotPull(name) end,
+    ENCOUNTER_END = function(_, _, _, _, success) quiet = 0 finishPull(success == 1 and "kill" or "wipe") end,
     UI_ERROR_MESSAGE = function()
         if pendingGuid and GetTime() - pendingAt < 1 then
             inspectFailed(pendingGuid)
@@ -657,6 +695,14 @@ local commands = {
         ns.RefreshBuffs()
     end,
     cc = function() ns.ShowBreaks() end,
+    unknown = function()
+        local n = 0
+        for id, b in pairs(ns.db.unknownBuffs) do
+            n = n + 1
+            ns.Say(string.format("%d %s: %d min, seen %d times, last on %s", id, b.name, b.minutes, b.count, b.who))
+        end
+        if n == 0 then ns.Say("No unrecognised food, flask or elixir buffs so far.") end
+    end,
     invite = function() ns.InviteGuild() end,
     words = function(arg) ns.SetInviteWords(arg) end,
     sync = function()
@@ -676,7 +722,8 @@ local commands = {
         local snaps = ns.db.snapshots
         if #snaps == 0 then ns.Say("No boss pulls saved yet.") end
         for i = math.max(1, #snaps - 4), #snaps do
-            ns.Say(date("%m/%d %H:%M ", snaps[i].t) .. snaps[i].boss)
+            local s = snaps[i]
+            ns.Say(date("%m/%d %H:%M ", s.t) .. s.boss .. (s.result and string.format(" - %s after %s", s.result, ns.FormatTime(s.length)) or ""))
             for _, line in ipairs(snaps[i].lines) do ns.Say("  " .. line) end
         end
     end,
@@ -690,7 +737,7 @@ local commands = {
         ReloadUI()
     end,
     help = function()
-        ns.Say("/crt - options | show | lock | test | check [raid] | buffs | cc | invite | words | log | history | sync | clear | reset")
+        ns.Say("/crt - options | show | lock | test | check [raid] | buffs | cc | unknown | invite | words | log | history | sync | clear | reset")
     end,
 }
 

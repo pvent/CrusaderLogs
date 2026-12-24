@@ -4,7 +4,8 @@ TBC Classic 2.5.3 addon that records what the server's combat log leaves out, so
 
 - HP and mana/rage/energy of the group, their pets and their targets (including bosses) while anyone in the group is in combat
 - Each player's class, race, level, talents and gear (item level, enchants, gems)
-- Which player owns each pet
+- Which player owns each pet, and guardians such as Water Elementals while their nameplate is visible
+- The difficulty ID the game reports for each raid or dungeon
 
 Stats and armor can only be read for the player running the addon.
 

@@ -6,7 +6,8 @@
 --       sample: MM/DD HH:MM:SS.mmm,guid,hp,maxHp,powerType,power,maxPower
 --   players = { "P2~time~guid~name~CLASS~race~level~faction~t1/t2/t3~str/agi/sta/int/spi/armor~gear", ... }
 --       gear: slot:itemId:itemLevel:enchantId:gemId.gemLevel,gemId.gemLevel;...
---   pets = { ["Pet-guid"] = "ownerGuid~ownerName" }
+--   pets = { ["Pet-guid"] = "ownerGuid~ownerName" }  (also guardians, read from their tooltip)
+--   instances = { "I1~time~instanceId~difficultyId~difficultyName~name~maxPlayers", ... }
 
 local ADDON_NAME = "CrusaderLogTracker"
 local DB_VERSION = 2
@@ -41,6 +42,7 @@ local function ensureDB()
     if type(db.samples) ~= "table" then db.samples = {} end
     if type(db.players) ~= "table" then db.players = {} end
     if type(db.pets) ~= "table" then db.pets = {} end
+    if type(db.instances) ~= "table" then db.instances = {} end
     if type(db.lastInspect) ~= "table" then db.lastInspect = {} end
     if type(db.sampleCount) ~= "number" then db.sampleCount = #db.samples end
     if type(db.interval) ~= "number" or db.interval < 0.1 then db.interval = DEFAULT_INTERVAL end
@@ -234,6 +236,55 @@ local function recordRoster()
     end)
 end
 
+-- The difficulty ID the game reports, once per visit.
+local lastInstance
+local function recordInstance()
+    local inside, kind = IsInInstance()
+    if not inside or (kind ~= "raid" and kind ~= "party") then lastInstance = nil return end
+    local name, _, difficulty, label, size, _, _, id = GetInstanceInfo()
+    if not id or not difficulty or difficulty == 0 then return end
+    local key = id .. "~" .. difficulty
+    if key == lastInstance then return end
+    lastInstance = key
+    local list = CrusaderLogTrackerDB.instances
+    list[#list + 1] = table.concat({ "I1", timestamp(), id, difficulty, label or "", name or "", size or 0 }, "~")
+    while #list > 50 do table.remove(list, 1) end
+end
+
+-- Guardians (Water Elemental, treants ...) never name their owner in the log, but their tooltip
+-- says "Name's Guardian". Only group members count, and only units with a visible nameplate can be read.
+local tooltip
+local guardianTries = {}
+local function recordGuardian(unit, owners)
+    local guid = UnitExists(unit) and UnitGUID(unit)
+    if not guid or CrusaderLogTrackerDB.pets[guid] or (guardianTries[guid] or 0) >= 3 then return end
+    if UnitIsPlayer(unit) or not UnitPlayerControlled(unit) then return end
+    guardianTries[guid] = (guardianTries[guid] or 0) + 1
+    tooltip = tooltip or CreateFrame("GameTooltip", "CrusaderLogTrackerTooltip", nil, "GameTooltipTemplate")
+    tooltip:SetOwner(UIParent, "ANCHOR_NONE")
+    tooltip:SetUnit(unit)
+    for i = 2, 3 do
+        local line = _G["CrusaderLogTrackerTooltipTextLeft" .. i]
+        local text = line and line:GetText()
+        local owner = text and text:match("^([^%s'%-]+)%-?'s? ")
+        if owner and owners[owner] then
+            CrusaderLogTrackerDB.pets[guid] = owners[owner] .. "~" .. owner
+            break
+        end
+    end
+    tooltip:Hide()
+end
+
+local function recordGuardians()
+    local owners = {}
+    forEachMember(function(unit)
+        local name = UnitExists(unit) and UnitName(unit)
+        if name then owners[name:match("^[^%-]+")] = UnitGUID(unit) end
+    end)
+    for i = 1, 40 do recordGuardian("nameplate" .. i, owners) end
+    recordGuardian("target", owners)
+end
+
 local function inspectWindowOpen()
     return InspectFrame and InspectFrame:IsShown()
 end
@@ -365,7 +416,8 @@ frame:SetScript("OnUpdate", function(_, elapsed)
         -- Follow the group's combat state, not ours, so dying does not stop the recording.
         setTracking(groupInCombat())
         recordRoster()
-        if not tracking then inspectNext() end
+        recordInstance()
+        if tracking then recordGuardians() else inspectNext() end
     end
     if tracking then
         sinceSample = sinceSample + elapsed
@@ -384,6 +436,7 @@ SlashCmdList["CRUSADERLOGTRACKER"] = function(msg)
     cmd = (cmd or "status"):lower()
     if cmd == "clear" then
         db.samples, db.players, db.pets, db.lastInspect, db.sampleCount, db.full = {}, {}, {}, {}, 0, nil
+        db.instances, lastInstance, guardianTries = {}, nil, {}
         buffer, lastState, lastWrite = {}, {}, {}
         lastPlayerRecord, inspectedAt, attemptedAt, inspectRetries = {}, {}, {}, {}
         say("Cleared all saved data.")

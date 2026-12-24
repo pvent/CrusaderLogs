@@ -23,7 +23,8 @@ the log parser does not need it.
   The server does not log this, so it is the last hit before the control ended; simultaneous hits show both names.
 - **Group tools (off by default):** invite on a keyword, invite the guild by rank, automatic assist by guild rank.
 - **Sync** between everyone who runs the addon, so late joiners get running cooldowns.
-- **Boss pull history** of who was missing consumables or buffs.
+- **Boss pull history** of who was missing consumables or buffs, with kill or wipe and the length.
+- **Unrecognised buffs:** at a boss pull, long buffs on players who seem to lack food or a flask are saved, so missing IDs can be added (`/crt unknown`).
 - **Auto combat log:** automatically turns on `/combatlog` when you enter a raid or dungeon (toggleable in Options -> Behaviour).
 - Options for size, font, texture, colours, order and visibility. Test mode shows made-up players.
 
@@ -37,6 +38,7 @@ the log parser does not need it.
 | `/crt log`, `/crt history` | Recent tracked casts, saved boss pulls |
 | `/crt buffs` | My buffs list on or off |
 | `/crt cc` | Crowd control breaks |
+| `/crt unknown` | Buffs that may be unlisted food, flasks or elixirs |
 | `/crt invite` | Invite online guild members of the chosen rank (asks once more) |
 | `/crt words inv invite` | Change the invite keywords |
 | `/crt sync` | Ask the group for cooldowns |

@@ -24,7 +24,12 @@ Combat log post-processor for custom **TBC Classic 2.5.3** server logs (`WoWComb
    - Gives area auras that the server logs as cast by whoever received them (Leader of the Pack, Moonkin Aura, Ferocious Inspiration, paladin auras, totems, Blood Pact and others) back to the real provider. If several players could be the provider, the source is blanked instead of guessed.
    - Infers each player's TBC class/spec (from companion data when available), prints it in the console, and flags any remaining cross-class anomalies in `*.diagnostics.json`.
 
-4. **Optional Companion Addon (HP/Resource Graphs, Classes, Gear)**
+4. **Raid Report**
+   - Writes `<output>.report.html` next to the log: open it in any browser. It needs no addon. Turn it off with `--no-report`.
+   - Contains what Warcraft Logs does not show in one place: length, first death and time lost between bosses; a recap of the last 8 seconds before every death; big cooldowns per fight with their target, and which were ready but unused on a wipe; who broke crowd control; potions, healthstones, runes and drums per player.
+   - With companion data the recaps also show health, and wipes show how much health the boss had left.
+
+5. **Optional Companion Addon (HP/Resource Graphs, Classes, Gear)**
    - `addon/CrusaderLogTracker/` records raid and target HP/resources, each player's class, talents and gear, and pet owners.
    - The parser finds its data automatically and fills in the HP/resource fields, uses the recorded classes, and writes one `COMBATANT_INFO` line per player at each pull.
    - **Completely optional**: without the addon, or with `--no-companion`, the parser runs standalone.
@@ -93,6 +98,7 @@ python clean_tbc_logs.py -o "D:\ProcessedLogs"
 | `--purge` / `--full` | `--purge` | Purge outside encounter windows vs. keep full log |
 | `--wipe-idle-seconds` | `30.0` | Seconds of boss combat idle before closing as a wipe (`0` disables) |
 | `--group-size` | *(auto 10/25)* | Override synthetic `ENCOUNTER_*` group size |
+| `--no-report` | `False` | Do not write the HTML raid report |
 | `--no-absorb-reconstruction` | `False` | Do not credit shields to their caster |
 | `--no-overheal-reconstruction` | `False` | Disable HP-deficit overhealing calculation |
 | `--no-self-damage-heuristics` | `False` | Disable Life Tap / SW:D / Bloodrage HP-cost heuristics |

@@ -3,7 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from raid_report import write_report
 from clean_tbc_logs import (
+    ACL_EVENT_BASE_INDEX,
+    DAMAGE_AMOUNT_FIELD_INDEX,
     reconstruct_absorbs,
     build_output,
     detect_encounters,
@@ -477,6 +480,31 @@ class ReportedIssueTests(unittest.TestCase):
         self.assertTrue(spell.rstrip().endswith('38924,"Spore Burst",0x8,Player-1-00000002,"Priest",0x514,0x0,25218,"Power Word: Shield",0x2,587,587,nil'))
         self.assertEqual((len(spell.split(",")), len(swing), len(swing[0].split(","))), (22, 2, 19))
         self.assertTrue(swing[1].rstrip().endswith("300,800,nil"))
+
+    def test_raid_report_recaps_deaths_breaks_and_potions(self):
+        mob, boss = 'Creature-0-1-0-0-17899-0000000009,"Necromancer",0xa48,0x0', 'Creature-0-1-0-0-21217-0000000001,"The Lurker Below",0x10a48,0x0'
+        mage, pala = 'Player-1-00000001,"<Mage>",0x514,0x0', f'{self.PALA},"Pala",0x511,0x0'
+        acl = "0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,332,0.0000,0"
+        nobody = "0000000000000000,nil,0x80000000,0x80000000"
+        def hit(source, target, amount):
+            return f'SPELL_DAMAGE,{source},{target},1,"Smite",0x1,{acl},{amount},{amount},-1,1,0,0,0,nil,nil,nil'
+        def poly(kind, on):
+            return f'SPELL_AURA_{kind},{mage},{on},12826,"Polymorph",0x40,DEBUFF'
+        other = mob.replace("09,", "08,")
+        rows = [(0, hit(pala, boss, 5)), (1, hit(pala, boss, 5)), (2, poly("APPLIED", mob)), (9, hit(pala, mob, 7)), (9, poly("REMOVED", mob)),
+                (10, poly("APPLIED", other)), (12, hit(pala, other, 9)), (12, poly("REMOVED", other)), (12, f"UNIT_DIED,{nobody},{other}"),
+                (13, f'SPELL_CAST_SUCCESS,{mage},{nobody},28499,"Restore Mana",0x1,{acl}'), (14, hit(boss, mage, 9000)),
+                (15, f"UNIT_DIED,{nobody},{mage}"), (20, hit(pala, boss, 5)), (21, f"UNIT_DIED,{nobody},{boss}")]
+        events, _ = self.parse("".join(f"12/23 20:00:{at:02d}.000  {row}\n" for at, row in rows))
+        fights = [e for e in detect_encounters(events, load_definitions(None), confirm_window=8.0) if e.encounter_id == 624]
+        path = self.dir / "raid.report.html"
+        data = write_report(path, events, fights, {"Pala": "Paladin"}, "test", DAMAGE_AMOUNT_FIELD_INDEX, ACL_EVENT_BASE_INDEX)
+        self.assertEqual([(b["who"], b["after"]) for b in data["breaks"]], [(["Pala"], 7.0)])  # the mob that just died is no break
+        self.assertEqual([(d["who"], d["killer"]["amount"], d["fight"]) for d in data["deaths"]], [("<Mage>", 9000, 0)])
+        self.assertEqual(data["consumables"]["<Mage>"]["in boss fights"], 1)
+        page = path.read_text(encoding="utf-8")
+        self.assertIn("&lt;Mage&gt;", page)
+        self.assertNotIn("<Mage>", page)
 
     def test_broken_config_is_reported(self):
         config = self.dir / "config.json"

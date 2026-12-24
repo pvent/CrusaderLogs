@@ -110,6 +110,26 @@ function ns.CheckReadiness()
     return results
 end
 
+-- At a boss pull: long buffs on players who seem to lack food or a flask. These may be food, flasks or
+-- elixirs whose IDs are missing from Data.lua. Saved silently, listed with /crt unknown.
+function ns.RememberUnknownBuffs()
+    for _, r in ipairs(ns.CheckReadiness()) do
+        if not r.skip and (r.food == "missing" or r.flask ~= "ok") then
+            for i = 1, 40 do
+                local name, _, _, _, duration, _, source, _, _, id = UnitBuff(r.m.unit, i)
+                if not name then break end
+                local known = blessingOf[id] or blessingOf[name]
+                for _, set in pairs(sets) do known = known or set[id] or set[name] end
+                if id and not known and (duration or 0) >= 900 and (not source or UnitIsUnit(source, r.m.unit)) then
+                    local b = ns.db.unknownBuffs[id] or { count = 0 }
+                    b.name, b.minutes, b.who, b.count = name, math.floor(duration / 60 + 0.5), r.m.name, b.count + 1
+                    ns.db.unknownBuffs[id] = b
+                end
+            end
+        end
+    end
+end
+
 -- Is this player missing something our own class can give?
 local function missingMine(r)
     local _, class = UnitClass("player")

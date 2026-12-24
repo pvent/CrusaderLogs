@@ -1163,6 +1163,19 @@ def load_companion_players(path: Path) -> tuple[dict[str, list[dict[str, Any]]],
     return players, pets
 
 
+COMPANION_INSTANCE_RE = re.compile(r'"I1~([^~"]*)~(\d+)~(\d+)~([^~"]*)~([^~"]*)~(\d+)"')
+
+
+def load_companion_instances(path: Path) -> list[dict[str, Any]]:
+    """Raids and dungeons with the difficulty ID the game itself reported."""
+    if path.suffix.lower() == ".json":
+        return []
+    return [
+        {"timestamp": when, "instance_id": int(instance), "difficulty_id": int(difficulty), "difficulty": label, "name": name, "max_players": int(size)}
+        for when, instance, difficulty, label, name, size in COMPANION_INSTANCE_RE.findall(path.read_text(encoding="utf-8-sig", errors="replace"))
+    ]
+
+
 def format_combatant_info(guid: str, records: list[dict[str, Any]], at: datetime) -> Optional[str]:
     """Build a COMBATANT_INFO payload (Classic Era layout) from the gear known at a pull.
 
@@ -1927,6 +1940,8 @@ def main() -> int:
                          help="Do not remove the observed trailing '-' from Player GUID names")
     parser.add_argument("--no-overheal-reconstruction", action="store_true",
                          help="Do not reconstruct overhealing from per-unit HP deficits")
+    parser.add_argument("--no-report", action="store_true",
+                         help="Do not write the HTML raid report next to the output log")
     parser.add_argument("--no-absorb-reconstruction", action="store_true",
                          help="Do not add SPELL_ABSORBED lines that credit shields to their caster")
     parser.add_argument("--no-self-damage-heuristics", action="store_true",
@@ -2052,6 +2067,15 @@ def main() -> int:
         absorb_lines=absorb_summary.pop("lines") if absorb_summary else None)
 
     output_path.write_text("".join(output_lines), encoding="utf-8", newline="")
+    raid_report_path = output_path.with_suffix(".report.html")
+    if not args.no_report:
+        from raid_report import write_report
+        write_report(
+            raid_report_path, events, encounters,
+            classes={info["name"]: info["class"] for info in diagnostics["inferred_player_classes"].values()},
+            title=resolved_input.name, amount_index=DAMAGE_AMOUNT_FIELD_INDEX, acl_index=ACL_EVENT_BASE_INDEX,
+        )
+    companion_instances = load_companion_instances(companion_path) if companion_path is not None else []
     diagnostics.update({
         "output": str(output_path), "diagnostics_report": str(report_path),
         "purge_enabled": purge_enabled, "name_normalization_enabled": normalize_enabled,
@@ -2062,6 +2086,7 @@ def main() -> int:
         "group_size_written": args.group_size if args.group_size is not None else "auto",
         "output_counts": output_counts,
         "companion_acl": companion_summary,
+        "companion_instances": companion_instances,
         "overhealing": overheal_summary,
         "absorbs": absorb_summary,
         "encounters": [serialize_encounter(encounter, events) for encounter in encounters],
@@ -2146,7 +2171,12 @@ def main() -> int:
     print(f"Original events retained: {output_counts['original_events_retained']}")
     print(f"Original events removed: {output_counts['original_events_removed']}")
     print(f"Synthetic boundaries: {output_counts['synthetic_encounter_starts']} starts / {output_counts['synthetic_encounter_ends']} ends")
+    seen_instances = {(e.instance_id) for e in encounters}
+    for item in {(i["name"], i["difficulty_id"], i["difficulty"]): i for i in companion_instances if i["instance_id"] in seen_instances}.values():
+        print(f"The game reported difficulty {item['difficulty_id']} ({item['difficulty']}) for {item['name']}")
     print(f"Diagnostics: {report_path}")
+    if not args.no_report:
+        print(f"Raid report: {raid_report_path}")
     if diagnostics["malformed_lines"]:
         print("WARNING: malformed lines were preserved as-is; inspect diagnostics.")
     return 0
