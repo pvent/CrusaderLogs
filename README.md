@@ -2,8 +2,6 @@
 
 Combat log post-processor for custom **TBC Classic 2.5.3** server logs (`WoWCombatLog-*.txt`), preparing them for clean upload and analysis on **Warcraft Logs**.
 
-**Testing the addons? Start with [`NEXT-STEPS.md`](NEXT-STEPS.md).**
-
 ## What It Does
 
 1. **Encounter & Wipe Reconstruction**
@@ -113,6 +111,17 @@ python clean_tbc_logs.py -o "D:\ProcessedLogs"
 See [`addon/CrusaderLogTracker/README.md`](addon/CrusaderLogTracker/README.md) for install instructions and in-game `/clt` commands.
 
 ---
+
+## Raid Addon
+
+[`addon/CrusaderRaidTools`](addon/CrusaderRaidTools/README.md) is a separate addon for raid leading: cooldowns, buff check and
+click-to-cast rebuffing, crowd control breaks and invites. The parser does not need it.
+
+## Known Limits
+
+- **No positions:** the 2.5.3 client gives addons no positions or facing inside instances, and the combat log only holds zeros. Replays are not possible from this data.
+- **Difficulty ID:** `3`/`4` is written by default. Whether Warcraft Logs needs `175`/`176` to count kills is not confirmed; compare with `--difficulty 176`.
+- **Absorbs:** the added `SPELL_ABSORBED` lines are not confirmed on Warcraft Logs yet. Turn them off with `--no-absorb-reconstruction`.
 
 ## Running Tests
 
