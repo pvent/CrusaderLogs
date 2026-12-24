@@ -211,21 +211,31 @@ def get_latest_combat_log(
     return max(matches, key=sort_key)
 
 
+def raid_date(moment: datetime, log_path: Path) -> datetime:
+    """The log has no year: take the latest one that does not put the raid after the file's last change."""
+    changed = datetime.fromtimestamp(log_path.stat().st_mtime)
+    day = moment.replace(year=changed.year)
+    return day.replace(year=changed.year - 1) if day > changed + timedelta(days=1) else day
+
+
 def build_output_path(
     input_path: Path,
     explicit_output: Optional[Path],
     purge_enabled: bool,
     normalize_names: bool,
     pet_rewrites: int,
+    raid_day: Optional[datetime] = None,
 ) -> Path:
-    """Build output log path inside input_path.parent showing mode and applied steps."""
+    """One folder per raid day, next to the input log or in the given folder. A given file name is used as is."""
     if explicit_output is not None:
-        if explicit_output.is_dir():
+        if explicit_output.is_dir() or not explicit_output.suffix:
             target_dir = explicit_output
         else:
             return explicit_output
     else:
         target_dir = input_path.parent
+    if raid_day is not None:
+        target_dir = target_dir / f"Raid {raid_day:%Y-%m-%d}"
 
     tags = [
         "purged" if purge_enabled else "full",
@@ -1913,7 +1923,7 @@ def main() -> int:
                         help="WoW client root directory (uses <wow-dir>/_classic_/Logs)")
     parser.add_argument("--log-dir", type=Path, default=None,
                         help="Direct path to the WoW Logs directory")
-    parser.add_argument("-o", "--output", type=Path, help="Output log path or target directory")
+    parser.add_argument("-o", "--output", type=Path, help="Target directory (gets one folder per raid day), or an exact output file")
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(
         "--purge",
@@ -1942,8 +1952,8 @@ def main() -> int:
                          help="Do not reconstruct overhealing from per-unit HP deficits")
     parser.add_argument("--no-report", action="store_true",
                          help="Do not write the HTML raid report next to the output log")
-    parser.add_argument("--awards", action="store_true",
-                         help="Also write a fun one-page raid awards summary, with a PNG picture if Edge or Chrome is installed")
+    parser.add_argument("--awards", action=argparse.BooleanOptionalAction, default=True,
+                         help="Write a fun one-page raid awards summary, with a PNG picture if Edge or Chrome is installed")
     parser.add_argument("--no-absorb-reconstruction", action="store_true",
                          help="Do not add SPELL_ABSORBED lines that credit shields to their caster")
     parser.add_argument("--no-self-damage-heuristics", action="store_true",
@@ -2019,14 +2029,6 @@ def main() -> int:
     )
     input_path = Path(diagnostics["input"])
 
-    output_path = build_output_path(
-        input_path=input_path,
-        explicit_output=args.output,
-        purge_enabled=purge_enabled,
-        normalize_names=normalize_enabled,
-        pet_rewrites=diagnostics["pet_event_rewrites"],
-    )
-    report_path = output_path.with_suffix(output_path.suffix + ".diagnostics.json")
     zone_instances = get_zone_instances(events)
     zone_instance = get_zone_instance(diagnostics)
     encounters = detect_encounters(
@@ -2035,6 +2037,17 @@ def main() -> int:
         args.confirm_window_seconds,
         wipe_idle_seconds=args.wipe_idle_seconds,
     )
+    # The first boss decides the day, so a raid that runs past midnight stays together.
+    raid_start = encounters[0].start_timestamp if encounters else next((e.timestamp for e in events if e.timestamp is not None), None)
+    output_path = build_output_path(
+        input_path=input_path,
+        explicit_output=args.output,
+        purge_enabled=purge_enabled,
+        normalize_names=normalize_enabled,
+        pet_rewrites=diagnostics["pet_event_rewrites"],
+        raid_day=raid_date(raid_start, input_path) if raid_start else None,
+    )
+    report_path = output_path.with_suffix(output_path.suffix + ".diagnostics.json")
     companion_summary: Optional[dict[str, Any]] = None
     if companion_path is not None:
         snapshots = load_companion_snapshots(companion_path)
@@ -2068,6 +2081,7 @@ def main() -> int:
         swing_landed_lines=swing_landed_lines,
         absorb_lines=absorb_summary.pop("lines") if absorb_summary else None)
 
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text("".join(output_lines), encoding="utf-8", newline="")
     raid_report_path = output_path.with_suffix(".report.html")
     awards_path, awards_picture = output_path.with_suffix(".awards.html"), None
@@ -2079,9 +2093,8 @@ def main() -> int:
             raid_report_path.write_text(build_page(report_data, resolved_input.name, player_classes), encoding="utf-8")
         if args.awards:
             from raid_awards import write_awards
-            first = next((e.timestamp for e in events if e.timestamp is not None), None)
             awards_picture = write_awards(
-                awards_path, events, report_data, player_classes, f"{first.day} {first:%B}" if first else resolved_input.name, DAMAGE_AMOUNT_FIELD_INDEX,
+                awards_path, events, report_data, player_classes, f"{raid_start.day} {raid_start:%B}" if raid_start else resolved_input.name, DAMAGE_AMOUNT_FIELD_INDEX,
             )
     companion_instances = load_companion_instances(companion_path) if companion_path is not None else []
     diagnostics.update({
@@ -2182,6 +2195,7 @@ def main() -> int:
     seen_instances = {(e.instance_id) for e in encounters}
     for item in {(i["name"], i["difficulty_id"], i["difficulty"]): i for i in companion_instances if i["instance_id"] in seen_instances}.values():
         print(f"The game reported difficulty {item['difficulty_id']} ({item['difficulty']}) for {item['name']}")
+    print(f"Results folder: {output_path.parent.resolve()}")
     print(f"Diagnostics: {report_path}")
     if not args.no_report:
         print(f"Raid report: {raid_report_path}")

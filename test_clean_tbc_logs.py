@@ -3,6 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from datetime import datetime
+
 from raid_awards import awards, build_page as awards_page, collect, odd_deaths
 from raid_report import analyse, write_report
 from clean_tbc_logs import (
@@ -10,6 +12,8 @@ from clean_tbc_logs import (
     DAMAGE_AMOUNT_FIELD_INDEX,
     reconstruct_absorbs,
     build_output,
+    build_output_path,
+    raid_date,
     detect_encounters,
     find_companion_data,
     get_latest_combat_log,
@@ -415,6 +419,21 @@ class ReportedIssueTests(unittest.TestCase):
         (saved / "CrusaderLogTracker.lua").write_text("x", encoding="utf-8")
         self.assertEqual(get_latest_combat_log(logs).name, "WoWCombatLog-1.txt")
         self.assertEqual(find_companion_data([logs]), saved / "CrusaderLogTracker.lua")
+
+    def test_results_go_into_one_folder_per_raid_day(self):
+        log = self.dir / "WoWCombatLog-1.txt"
+        log.write_text("x", encoding="utf-8")
+        changed = datetime(2027, 1, 1, 0, 30).timestamp()
+        os.utime(log, (changed, changed))
+        day = raid_date(datetime(2026, 12, 31, 20, 0), log)  # parsed logs always say 2026
+        self.assertEqual(day.year, 2026)
+        self.assertEqual(raid_date(datetime(2026, 1, 1, 0, 10), log).year, 2027)
+        name = "WoWCombatLog-1_purged_norm.txt"
+        def path(output):
+            return build_output_path(log, output, True, True, 0, day)
+        self.assertEqual(path(None), self.dir / "Raid 2026-12-31" / name)
+        self.assertEqual(path(self.dir / "new"), self.dir / "new" / "Raid 2026-12-31" / name)
+        self.assertEqual(path(self.dir / "exact.txt"), self.dir / "exact.txt")
 
     def test_encounter_ids_match_the_game_table(self):
         found = {e["name"]: (e["encounter_id"], e["instance_id"]) for e in load_definitions(None)["encounters"]}
