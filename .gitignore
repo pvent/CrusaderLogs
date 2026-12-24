@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+config.json
+WoWCombatLog*.txt
+*.diagnostics.json
+*.report.html
+*.awards.html
+*.awards.png
+warcraftlogsarchive/
