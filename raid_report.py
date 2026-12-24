@@ -57,6 +57,30 @@ AIR_TOTEMS = {
 }
 
 
+
+SPELL_ICONS: dict[str, str] = {
+    "Bloodlust": "spell_nature_bloodlust", "Heroism": "ability_shaman_heroism", "Innervate": "spell_nature_lightning",
+    "Rebirth": "spell_nature_reincarnation", "Soulstone": "spell_shadow_soulgem", "Ankh": "spell_nature_reincarnation",
+    "Mana Tide Totem": "spell_frost_summonwaterelemental", "Pain Suppression": "spell_holy_painsupression",
+    "Power Infusion": "spell_holy_powerinfusion", "Fear Ward": "spell_holy_excorcism", "Shield Wall": "ability_warrior_shieldwall",
+    "Last Stand": "spell_holy_ashestoashes", "Blessing of Protection": "spell_holy_sealofprotection",
+    "Lay on Hands": "spell_holy_layonhands", "Divine Intervention": "spell_nature_timestop",
+    "Misdirection": "ability_hunter_misdirection", "Tranquility": "spell_nature_tranquility",
+    "Divine Shield": "spell_holy_divineintervention", "Ice Block": "spell_frost_frost",
+    "Polymorph": "spell_nature_polymorph", "Shackle Undead": "spell_nature_slow",
+    "Freezing Trap Effect": "spell_frost_chainsofice", "Hibernate": "spell_nature_sleep",
+    "Sap": "ability_sap", "Repentance": "spell_holy_prayerofhealing", "Blind": "spell_shadow_mindsteal",
+    "Grounding Totem": "spell_nature_groundingtotem",
+}
+
+
+def icon_html(name: str) -> str:
+    slug = SPELL_ICONS.get(name)
+    if not slug:
+        return ""
+    return f"""<img class="ico" src="https://wow.zamimg.com/images/wow/icons/small/{slug}.jpg" alt="" onerror="this.style.display='none'">"""
+
+
 def clock(seconds: float) -> str:
     seconds = max(0, int(seconds + 0.5))
     if seconds >= 3600:
@@ -256,12 +280,22 @@ def analyse(events: list[Any], encounters: list[Any], amount_index: dict[str, in
 STYLE = """
 :root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#111318;color:#d5dae1;font:14px/1.5 "Segoe UI",system-ui,sans-serif}
 main{max-width:1080px;margin:0 auto;padding:28px 20px 80px}h1{font-size:24px;margin:0 0 4px;color:#fff}h2{font-size:18px;margin:38px 0 10px;color:#fff}
-h3{font-size:15px;margin:0;color:#fff;display:inline}.muted{color:#8b95a3}nav{margin:14px 0 0;display:flex;gap:16px;flex-wrap:wrap}a{color:#6cb8f0;text-decoration:none}a:hover{text-decoration:underline}
+h3{font-size:15px;margin:0;color:#fff;display:inline}.muted{color:#8b95a3}
+nav{position:sticky;top:0;z-index:10;background:rgba(17,19,24,.94);backdrop-filter:blur(6px);margin:14px -20px 0;padding:10px 20px;border-bottom:1px solid #232833;display:flex;gap:16px;flex-wrap:wrap}
+a{color:#6cb8f0;text-decoration:none}a:hover{text-decoration:underline}
 table{border-collapse:collapse;width:100%;margin:8px 0}th{text-align:left;font-weight:600;color:#8b95a3;font-size:12px;padding:6px 10px;border-bottom:1px solid #2a2f38}
 td{padding:6px 10px;border-bottom:1px solid #1d2129;vertical-align:top}.n{text-align:right;font-variant-numeric:tabular-nums}.kill{color:#5fd38a}.wipe{color:#f07b7b}
-.fight{background:#171a21;border:1px solid #232833;border-radius:8px;padding:14px 16px;margin:12px 0}.fight>header{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
-.fight p{margin:8px 0 0}details{border-top:1px solid #232833;padding:6px 0}details:first-of-type{margin-top:10px}summary{cursor:pointer;list-style-position:outside}
-details table{margin:6px 0 8px;font-size:13px}details td{padding:3px 10px}.heal{color:#5fd38a}.dmg{color:#f0a07b}.wrap{overflow-x:auto}
+.ico{width:15px;height:15px;border-radius:3px;vertical-align:-2px;margin-right:5px}
+.section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:38px 0 10px}.section-head h2{margin:0}
+.toggle-btn{background:#232833;color:#d5dae1;border:1px solid #303746;border-radius:6px;padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}.toggle-btn:hover{border-color:#6cb8f0;color:#fff}
+details.fight{background:#171a21;border:1px solid #232833;border-radius:8px;padding:0;margin:12px 0;scroll-margin-top:54px}
+details.fight>summary{cursor:pointer;list-style-position:inside;padding:13px 18px;display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
+details.fight>summary::marker{color:#8b95a3}.fight-body{padding:0 18px 14px;border-top:1px solid #232833}
+.fight-body p{margin:10px 0 0}
+details.death{border-top:1px solid #232833;padding:7px 10px 7px 26px}details.death:first-of-type{margin-top:10px}
+details.death>summary{cursor:pointer;list-style-position:outside;padding-left:4px}
+details.death table{margin:8px 0 6px;font-size:13px}details.death td{padding:3px 10px}.heal{color:#5fd38a}.dmg{color:#f0a07b}.wrap{overflow-x:auto}
+h2{scroll-margin-top:54px}
 """
 
 
@@ -300,22 +334,27 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
                    f"<td class='n'>{clock(fight['end'] - fight['start'])}</td><td class='n'>{len(dead)}</td><td>{first}</td><td class='n'>{gap}</td></tr>")
     out.append("</table></div>")
 
-    out.append(f"<h2 id='fights'>Deaths and cooldowns</h2><div class='muted'>Click a death to see the last {RECAP_SECONDS:.0f} seconds. "
+    out.append(f"<div class='section-head'><h2 id='fights'>Deaths and cooldowns</h2>"
+               "<button class='toggle-btn' onclick='toggleFights(this)'>Expand all</button></div>"
+               f"<div class='muted'>Click a boss to expand cooldowns and deaths; click a death to see the last {RECAP_SECONDS:.0f} seconds. "
                "Healing is what really landed, without overhealing.</div>")
     for index, fight in enumerate(fights):
         dead = [d for d in deaths if d["fight"] == index]
         result = "<span class='kill'>Kill</span>" if fight["kill"] else "<span class='wipe'>Wipe</span>"
-        out.append(f"<section class='fight' id='f{index}'><header><h3>{esc(fight['name'])}</h3>{result}"
-                   f"<span class='muted'>{clock(fight['end'] - fight['start'])}</span></header>")
         used: dict[str, list[str]] = defaultdict(list)
+        cd_count = 0
         for use in uses:
             if use["fight"] == index:
+                cd_count += 1
                 goal = f" &rarr; {who(use['target'])}" if use["target"] else ""
                 used[use["spell"]].append(f"{who(use['who'])}{goal} <span class='muted'>{clock(use['t'] - fight['start'])}</span>")
+        death_label = f"{len(dead)} death{'s' if len(dead) != 1 else ''}" if dead else "0 deaths"
+        out.append(f"<details class='fight' id='f{index}'><summary><h3>{esc(fight['name'])}</h3>{result}"
+                   f"<span class='muted'>{clock(fight['end'] - fight['start'])} &middot; {death_label} &middot; {cd_count} cooldowns</span></summary><div class='fight-body'>")
         for spell in sorted(used):
-            out.append(f"<p><b>{esc(spell)}:</b> {', '.join(used[spell])}</p>")
+            out.append(f"<p><b>{icon_html(spell)}{esc(spell)}:</b> {', '.join(used[spell])}</p>")
         if fight["unused"]:
-            parts = [f"{esc(spell)} ({', '.join(who(n) for n in names)})" for spell, names in fight["unused"].items()]
+            parts = [f"{icon_html(spell)}{esc(spell)} ({', '.join(who(n) for n in names)})" for spell, names in fight["unused"].items()]
             out.append(f"<p><b class='wipe'>Ready at the pull but not used:</b> {'; '.join(parts)}</p>")
         if not dead:
             out.append("<p class='muted'>Nobody died.</p>")
@@ -323,7 +362,7 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
             killer = death["killer"]
             cause = (f"{esc(killer['spell'])} from {esc(killer['source'])} <span class='dmg'>{killer['amount']:,}</span>"
                      if killer else "<span class='muted'>no damage in the log just before</span>")
-            out.append(f"<details><summary>{clock(death['t'] - fight['start'])} {who(death['who'])}: {cause} "
+            out.append(f"<details class='death'><summary>{clock(death['t'] - fight['start'])} {who(death['who'])}: {cause} "
                        f"<span class='muted'>took {death['taken']:,}, healed {death['healed']:,}</span></summary>")
             if death["log"]:
                 out.append("<table>")
@@ -335,7 +374,7 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
                                f"<td>{who(row['source'])}</td><td class='muted'>{hp}</td></tr>")
                 out.append("</table>")
             out.append("</details>")
-        out.append("</section>")
+        out.append("</div></details>")
 
     out.append("<h2 id='breaks'>Crowd control breaks</h2>")
     if breaks:
@@ -344,7 +383,7 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
                    "<div class='muted'>The log does not say who broke it. This is the last hit before it ended; two names mean both hit at the same moment.</div>")
         out.append("<div class='wrap'><table><tr><th>Time</th><th>Broken by</th><th>With</th><th>Control</th><th>On</th><th>Cast by</th><th class='n'>Held for</th></tr>")
         for b in breaks:
-            out.append(f"<tr><td>{b['clock']}</td><td>{' or '.join(who(n) for n in b['who'])}</td><td>{esc(b['with'])}</td><td>{esc(b['spell'])}</td>"
+            out.append(f"<tr><td>{b['clock']}</td><td>{' or '.join(who(n) for n in b['who'])}</td><td>{esc(b['with'])}</td><td>{icon_html(b['spell'])}{esc(b['spell'])}</td>"
                        f"<td>{esc(b['mob'])}</td><td>{who(b['by']) if b['by'] != b['mob'] else '-'}</td><td class='n'>{b['after']:.0f} s</td></tr>")
         out.append("</table></div>")
     else:
@@ -402,7 +441,12 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
     else:
         out.append("<p class='muted'>Nobody died.</p>")
     return (f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>Raid report</title>"
-            f"<style>{STYLE}</style></head><body><main>{''.join(out)}</main></body></html>")
+            f"<style>{STYLE}</style></head><body><main>{''.join(out)}</main><script>"
+ "function toggleFights(btn){var all=document.querySelectorAll('details.fight');var open=btn.textContent==='Expand all';"
+ "all.forEach(function(d){d.open=open;});btn.textContent=open?'Collapse all':'Expand all';}"
+ "document.querySelectorAll('a[href^="#f"]').forEach(function(a){a.addEventListener('click',function(){"
+ "var el=document.querySelector(a.getAttribute('href'));if(el&&el.tagName==='DETAILS')el.open=true;});});"
+ "</script></body></html>")
 
 
 def write_report(path: Path, events: list[Any], encounters: list[Any], classes: dict[str, str], title: str,
