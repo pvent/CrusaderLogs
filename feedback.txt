@@ -43,3 +43,7 @@ after some walking:
 my buffs / rebuffing looks to be working as expected
 
 raw recent logs was split into 2 to handle the limits of github
+
+the main bar of the cooldowns is not readable, screenshot is in the repo, the talents 2/3 is usuallyu not readable
+'cooldowns; in the header could be removed, or the check  adjusted to make it easier to read 
+also each window can overlap and be not readable, so some order and priority on those should be added, easiest idea is to have the most recent activated be the highest focus window 
