@@ -119,11 +119,12 @@ def analyse(events: list[Any], encounters: list[Any], amount_index: dict[str, in
             if len(fields) > base + 3 and fields[base] == event.dest_guid and number(fields[base + 3]) > 0:
                 health = 100.0 * number(fields[base + 2]) / number(fields[base + 3])
 
-        # Track hostile spells hitting a Grounding Totem (ignore self-Judgement IMMUNE quirks).
+        # Track hostile spells hitting a Grounding Totem (ignore friendly/self-Judgement IMMUNE quirks).
         if (
             event.dest_guid.startswith("Creature-")
             and target == "Grounding Totem"
             and event.source_guid != event.dest_guid
+            and not event.source_guid.startswith("Player-")
             and kind in {"SPELL_CAST_SUCCESS", "SPELL_DAMAGE", "SPELL_PERIODIC_DAMAGE", "SPELL_AURA_APPLIED", "SPELL_MISSED"}
             and len(fields) > 10
         ):
