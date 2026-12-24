@@ -94,9 +94,9 @@ def build_raid_page(raid_day: str, title: str, summary: str, has_report: bool, h
     default_tab = "report" if has_report else "awards"
     tabs = []
     if has_report:
-        tabs.append('<button id="btn-report" onclick="show('report')">Raid report</button>')
+        tabs.append("""<button id="btn-report" onclick="show('report')">Raid report</button>""")
     if has_awards:
-        tabs.append('<button id="btn-awards" onclick="show('awards')">Raid awards</button>')
+        tabs.append("""<button id="btn-awards" onclick="show('awards')">Raid awards</button>""")
     if has_png:
         tabs.append('<a href="awards.png" target="_blank" rel="noopener">Awards PNG</a>')
     return (
