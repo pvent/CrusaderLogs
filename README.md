@@ -28,6 +28,7 @@ Combat log post-processor for custom **TBC Classic 2.5.3** server logs (`WoWComb
    - Writes `<output>.report.html` next to the log: open it in any browser. It needs no addon. Turn it off with `--no-report`.
    - Contains what Warcraft Logs does not show in one place: length, first death and time lost between bosses; a recap of the last 8 seconds before every death; big cooldowns per fight with their target, and which were ready but unused on a wipe; who broke crowd control; potions, healthstones, runes and drums per player.
    - With companion data the recaps also show health, and wipes show how much health the boss had left.
+   - `--awards` adds a fun one-page summary for sharing: `<output>.awards.html`, and `<output>.awards.png` if Edge or Chrome is installed. Top damage and healing, odd deaths, falling damage, sheep breakers and similar.
 
 5. **Optional Companion Addon (HP/Resource Graphs, Classes, Gear)**
    - `addon/CrusaderLogTracker/` records raid and target HP/resources, each player's class, talents and gear, and pet owners.
@@ -99,6 +100,7 @@ python clean_tbc_logs.py -o "D:\ProcessedLogs"
 | `--wipe-idle-seconds` | `30.0` | Seconds of boss combat idle before closing as a wipe (`0` disables) |
 | `--group-size` | *(auto 10/25)* | Override synthetic `ENCOUNTER_*` group size |
 | `--no-report` | `False` | Do not write the HTML raid report |
+| `--awards` | `False` | Also write the raid awards page and picture |
 | `--no-absorb-reconstruction` | `False` | Do not credit shields to their caster |
 | `--no-overheal-reconstruction` | `False` | Disable HP-deficit overhealing calculation |
 | `--no-self-damage-heuristics` | `False` | Disable Life Tap / SW:D / Bloodrage HP-cost heuristics |

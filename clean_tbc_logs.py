@@ -1942,6 +1942,8 @@ def main() -> int:
                          help="Do not reconstruct overhealing from per-unit HP deficits")
     parser.add_argument("--no-report", action="store_true",
                          help="Do not write the HTML raid report next to the output log")
+    parser.add_argument("--awards", action="store_true",
+                         help="Also write a fun one-page raid awards summary, with a PNG picture if Edge or Chrome is installed")
     parser.add_argument("--no-absorb-reconstruction", action="store_true",
                          help="Do not add SPELL_ABSORBED lines that credit shields to their caster")
     parser.add_argument("--no-self-damage-heuristics", action="store_true",
@@ -2068,13 +2070,19 @@ def main() -> int:
 
     output_path.write_text("".join(output_lines), encoding="utf-8", newline="")
     raid_report_path = output_path.with_suffix(".report.html")
-    if not args.no_report:
-        from raid_report import write_report
-        write_report(
-            raid_report_path, events, encounters,
-            classes={info["name"]: info["class"] for info in diagnostics["inferred_player_classes"].values()},
-            title=resolved_input.name, amount_index=DAMAGE_AMOUNT_FIELD_INDEX, acl_index=ACL_EVENT_BASE_INDEX,
-        )
+    awards_path, awards_picture = output_path.with_suffix(".awards.html"), None
+    player_classes = {info["name"]: info["class"] for info in diagnostics["inferred_player_classes"].values()}
+    if not args.no_report or args.awards:
+        from raid_report import analyse, build_page
+        report_data = analyse(events, encounters, DAMAGE_AMOUNT_FIELD_INDEX, ACL_EVENT_BASE_INDEX)
+        if not args.no_report:
+            raid_report_path.write_text(build_page(report_data, resolved_input.name, player_classes), encoding="utf-8")
+        if args.awards:
+            from raid_awards import write_awards
+            first = next((e.timestamp for e in events if e.timestamp is not None), None)
+            awards_picture = write_awards(
+                awards_path, events, report_data, player_classes, f"{first.day} {first:%B}" if first else resolved_input.name, DAMAGE_AMOUNT_FIELD_INDEX,
+            )
     companion_instances = load_companion_instances(companion_path) if companion_path is not None else []
     diagnostics.update({
         "output": str(output_path), "diagnostics_report": str(report_path),
@@ -2177,6 +2185,9 @@ def main() -> int:
     print(f"Diagnostics: {report_path}")
     if not args.no_report:
         print(f"Raid report: {raid_report_path}")
+    if args.awards:
+        print(f"Raid awards: {awards_path}")
+        print(f"Raid awards picture: {awards_picture or 'not made, needs Edge or Chrome'}")
     if diagnostics["malformed_lines"]:
         print("WARNING: malformed lines were preserved as-is; inspect diagnostics.")
     return 0

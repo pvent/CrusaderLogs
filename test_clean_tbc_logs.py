@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from raid_report import write_report
+from raid_awards import awards, build_page as awards_page, collect, odd_deaths
+from raid_report import analyse, write_report
 from clean_tbc_logs import (
     ACL_EVENT_BASE_INDEX,
     DAMAGE_AMOUNT_FIELD_INDEX,
@@ -505,6 +506,32 @@ class ReportedIssueTests(unittest.TestCase):
         page = path.read_text(encoding="utf-8")
         self.assertIn("&lt;Mage&gt;", page)
         self.assertNotIn("<Mage>", page)
+
+    def test_raid_awards_count_presses_once_and_find_odd_deaths(self):
+        a, b = 'Player-1-00000001,"Ann",0x514,0x0', 'Player-1-00000002,"<Bob>",0x514,0x0'
+        mob, nobody = 'Creature-0-1-0-0-17899-0000000009,"Ghoul",0xa48,0x0', "0000000000000000,nil,0x80000000,0x80000000"
+        acl = "0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,332,0.0000,0"
+        def hit(source, target, spell, amount):
+            return f'SPELL_DAMAGE,{source},{target},1,"{spell}",0x1,{acl},{amount},{amount},-1,1,0,0,0,nil,nil,nil'
+        def cast(who, spell):
+            return f'SPELL_CAST_SUCCESS,{who},{nobody},1,"{spell}",0x1,{acl}'
+        rows = [(0, hit(a, mob, "Smite", 500)), (1, cast(a, "Life Tap")), (1, cast(a, "Life Tap"))]
+        rows += [(at, cast(b, "Snowball")) for at in (3, 5, 7)]
+        rows += [(9, f"ENVIRONMENTAL_DAMAGE,{nobody},{b},{acl},Falling,4000,4000,0,1,0,0,0,nil,nil,nil"), (9, f"UNIT_DIED,{nobody},{b}"),
+                 (20, hit(b, a, "Static Charge", 3000)), (20, f"UNIT_DIED,{nobody},{a}")]
+        events, _ = self.parse("".join(f"12/23 20:00:{at:02d}.000  {row}\n" for at, row in rows))
+        data = analyse(events, [], DAMAGE_AMOUNT_FIELD_INDEX, ACL_EVENT_BASE_INDEX)
+        stats = collect(events, data, DAMAGE_AMOUNT_FIELD_INDEX)
+        self.assertEqual(stats["c"]["taps"]["Ann"], 1)
+        self.assertEqual({t: (w, v) for t, w, v, _ in awards(data, stats)}, {
+            "Biggest hit": ("Ann", "500"), "With friends like these": ("<Bob>", "3,000"),
+            "Gravity tester": ("<Bob>", "4,000"), "Snowball sniper": ("<Bob>", "3"),
+        })
+        odd = dict(odd_deaths(data, stats))
+        self.assertIn("ground", odd["<Bob>"])
+        self.assertIn("<Bob>'s Static Charge", odd["Ann"])
+        page, _ = awards_page(data, stats, "test", {})
+        self.assertNotIn("<Bob>", page)
 
     def test_broken_config_is_reported(self):
         config = self.dir / "config.json"
