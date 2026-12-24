@@ -1,0 +1,2 @@
+grounding totems seems to be incorrectly tracked, or they do not list properly in the entity lists, they are grped under unknown on the WL 
+are there some improvements that can be done to better track which grounding expired, and which one was used up for what spellcast? 
