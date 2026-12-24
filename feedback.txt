@@ -1,2 +1,45 @@
 lurker fight got split into 2 encounters, it was just the sumberged phase, this should be accounted for it 
 for the base parser and healing, how is the absobrs effect handled? seems to be having some issue or not being calculated at all
+
+posprobe testing:
+on entry to dungeon:
+[06:39:50] Zone: terokkar forest. Looking for: Crippler, Doomsayer Jurim, Okrek
+[06:39:51] [1]  Changed Channel: [1. General - Terokkar Forest]
+[06:39:51] [2]  Changed Channel: [2. Trade - Terokkar Forest]
+[06:39:51] [3]  Changed Channel: [3. LocalDefense - Terokkar Forest]
+[06:41:15] CrusaderRaidTools Combat logging started automatically.
+[06:41:15] [PosProbe] Recording. Saved so far: 1 runs, 0 boss pulls.
+[06:41:15] [1]  Changed Channel: [1. General - Sethekk Halls]
+[06:41:15] [2]  Changed Channel: [2. Trade - Sethekk Halls]
+[06:41:15] [3]  Changed Channel: [3. LocalDefense - Sethekk Halls]
+[06:41:15] Zone: sethekk halls. Looking for:
+[06:41:16] <DBM> Loaded 'Dungeons (BC)' mods. For more options such as custom alert sounds and personalized warning notes, type /dbm.
+[06:41:45] [PosProbe] Automatic: on | combat log: on | runs 2 | boss pulls 0 | boss events 0 | heals 0 | guardians 0 | position samples 0
+
+its not clear if the recoring is on 
+but it wassupposed to log on the /reload or login, so after /reload i got the msg that its recording:
+[06:42:42] Questie: Hiding drop-down menus on the World Map. This is currently necessary as a workaround for a bug in the default Blizzard UI related to drop-down menus.
+[06:42:42] [RareScanner]: loaded
+[06:42:43] Guild Message of the Day: https://discord.gg/qPA6MJyQ2A Remember to signup for raids in advance so we can prepare the comps sooner :)
+[06:42:43] HealComm Bridge CS: UnitGetIncomingHeals-Bridge aktiv.
+[06:42:43] HealComm Bridge CS: UnitHasIncomingResurrection-Bridge aktiv.
+[06:42:43] HealComm Bridge CS: bereit. Direct + Group + HoT + Resurrection Bridge aktiv.
+[06:42:43] Zone: sethekk halls. Looking for:
+[06:42:43] [PosProbe] Recording. Saved so far: 2 runs, 0 boss pulls.
+[06:42:43] <DBM> Loaded 'Dungeons (BC)' mods. For more options such as custom alert sounds and personalized warning notes, type /dbm.
+[06:42:43] Total time played: 5 |4day:days;, 20 |4hour:hours;, 13 |4minute:minutes;, 38 |4second:seconds;
+[06:42:43] Time played this level: 0 |4day:days;, 6 |4hour:hours;, 28 |4minute:minutes;, 3 |4second:seconds;
+[06:42:44] [Questie] The 'Winter Veil' world event is active!
+
+initial testing:
+[06:43:24] [PosProbe] Run 4 (party) in Sethekk Halls, difficulty info: Auchindoun: Sethekk Halls, party, 1, Normal, 5, 0, false, 556, 5, nil
+[06:43:24] [PosProbe] Units with a position: Map1945 0/4, Map1952 0/4, Map258 0/4, Map946 0/4, OldMapPosition 0/4, UnitPosition 0/4
+[06:43:24] [PosProbe] Facing: nothing
+after some walking:
+[06:44:03] [PosProbe] Run 5 (party) in Sethekk Halls, difficulty info: Auchindoun: Sethekk Halls, party, 1, Normal, 5, 0, false, 556, 5, nil
+[06:44:03] [PosProbe] Units with a position: ClosestUnitPosition 0/2, Map1945 0/6, Map1952 0/6, Map258 0/6, Map946 0/6, NameplateOnScreen 0/2, OldMapPosition 0/6, UnitPosition 0/6
+[06:44:03] [PosProbe] Facing: nothing
+
+my buffs / rebuffing looks to be working as expected
+
+raw recent logs was split into 2 to handle the limits of github
