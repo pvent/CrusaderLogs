@@ -2011,8 +2011,8 @@ def main() -> int:
                          help="Do not write the HTML raid report next to the output log")
     parser.add_argument("--awards", action=argparse.BooleanOptionalAction, default=True,
                          help="Write a fun one-page raid awards summary, with a PNG picture if Edge or Chrome is installed")
-    parser.add_argument("--publish", action="store_true",
-                         help="Publish report and awards to the GitHub Pages branch")
+    parser.add_argument("--publish", action=argparse.BooleanOptionalAction, default=True,
+                         help="Publish report and awards to the GitHub Pages branch (default: on; use --no-publish to skip)")
     parser.add_argument("--pages-branch", default="pages",
                          help="GitHub Pages branch name used by --publish (default: pages)")
     parser.add_argument("--no-absorb-reconstruction", action="store_true",
@@ -2167,22 +2167,26 @@ def main() -> int:
             awards_picture = write_awards(
                 awards_path, events, report_data, player_classes, page_title, DAMAGE_AMOUNT_FIELD_INDEX,
             )
-    if args.publish:
+    publish_error = None
+    if args.publish and (not args.no_report or args.awards):
         kills = sum(e.completed for e in encounters)
         wipes = sum(e.status == "wipe" for e in encounters)
         day_label = f"{resolved_day:%Y-%m-%d}" if resolved_day else output_path.stem
-        published_url = publish_to_pages(
-            Path(__file__).resolve().parent,
-            day_label,
-            {
-                "report.html": raid_report_path if not args.no_report else None,
-                "awards.html": awards_path if args.awards else None,
-                "awards.png": awards_picture,
-            },
-            title=raid_title,
-            summary=f"{kills} kills, {wipes} wipes",
-            branch=args.pages_branch,
-        )
+        try:
+            published_url = publish_to_pages(
+                Path(__file__).resolve().parent,
+                day_label,
+                {
+                    "report.html": raid_report_path if not args.no_report else None,
+                    "awards.html": awards_path if args.awards else None,
+                    "awards.png": awards_picture,
+                },
+                title=raid_title,
+                summary=f"{kills} kills, {wipes} wipes",
+                branch=args.pages_branch,
+            )
+        except Exception as exc:
+            publish_error = str(exc)
     companion_instances = load_companion_instances(companion_path) if companion_path is not None else []
     diagnostics.update({
         "output": str(output_path), "diagnostics_report": str(report_path),
@@ -2291,6 +2295,8 @@ def main() -> int:
         print(f"Raid awards picture: {awards_picture or 'not made, needs Edge or Chrome'}")
     if published_url:
         print(f"Published: {published_url}")
+    elif publish_error:
+        print(f"WARNING: could not publish to '{args.pages_branch}': {publish_error}")
     if diagnostics["malformed_lines"]:
         print("WARNING: malformed lines were preserved as-is; inspect diagnostics.")
     return 0

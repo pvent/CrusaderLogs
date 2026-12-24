@@ -116,7 +116,7 @@ The day is that of the first boss, so a raid past midnight stays in one folder. 
 | `--no-report` | `False` | Do not write the HTML raid report |
 | `-o`, `--output` | *(next to the log)* | Folder for the raid folders, or an exact output file |
 | `--no-awards` | `False` | Do not write the raid awards page and picture |
-| `--publish` | `False` | Publish report and awards to the GitHub Pages branch (`pages`) |
+| `--no-publish` | `False` | Do not publish report and awards to the GitHub Pages branch (`pages`) |
 | `--pages-branch` | `pages` | Branch used by `--publish` |
 | `--no-absorb-reconstruction` | `False` | Do not credit shields to their caster |
 | `--no-overheal-reconstruction` | `False` | Disable HP-deficit overhealing calculation |
