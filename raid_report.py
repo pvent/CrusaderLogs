@@ -71,6 +71,28 @@ SPELL_ICONS: dict[str, str] = {
     "Freezing Trap Effect": "spell_frost_chainsofice", "Hibernate": "spell_nature_sleep",
     "Sap": "ability_sap", "Repentance": "spell_holy_prayerofhealing", "Blind": "spell_shadow_mindsteal",
     "Grounding Totem": "spell_nature_groundingtotem",
+    "Melee": "inv_sword_04", "Falling": "ability_rogue_quickrecovery",
+    "Circle of Healing": "spell_holy_circleofrenewal", "Greater Heal": "spell_holy_greaterheal",
+    "Flash Heal": "spell_holy_flashheal", "Renew": "spell_holy_renew", "Prayer of Mending": "spell_holy_prayerofmendingtga",
+    "Prayer of Healing": "spell_holy_prayerofhealing02", "Power Word: Shield": "spell_holy_powerwordshield",
+    "Holy Light": "spell_holy_holybolt", "Flash of Light": "spell_holy_flashheal",
+    "Lifebloom": "inv_misc_herb_felblossom", "Rejuvenation": "spell_nature_rejuvenation",
+    "Regrowth": "spell_nature_resistnature", "Swiftmend": "inv_relics_idolofrejuvenation",
+    "Chain Heal": "spell_nature_healingwavegreater", "Healing Wave": "spell_nature_magicimmunity",
+    "Lesser Healing Wave": "spell_nature_healingwavelesser", "Earth Shield": "spell_nature_skinofearth",
+    "Vampiric Embrace": "spell_shadow_unsummonbuilding", "Improved Leader of the Pack": "spell_nature_unyeildingstamina",
+    "Water Bolt": "spell_frost_frostbolt", "Spout": "spell_frost_summonwaterelemental",
+    "Arcing Smash": "ability_warrior_cleave", "Shock Blast": "spell_nature_lightningoverload",
+    "Static Charge": "spell_nature_chainlightning", "Toxic Spores": "spell_nature_corrosivebreath",
+    "Flame Buffet": "spell_fire_fireball", "Flame Quills": "spell_fire_flare",
+    "Fireball": "spell_fire_flamebolt", "Pyroblast": "spell_fire_fireball02",
+    "Conflagration": "spell_fire_incinerate", "Water Tomb": "spell_frost_chillingblast",
+    "Watery Grave": "spell_frost_chillingblast", "Whirlwind": "ability_whirlwind",
+    "Cleave": "ability_warrior_cleave", "Tidal Wave": "spell_frost_summonwaterelemental",
+    "Earthquake": "spell_nature_earthquake", "Arcane Missiles": "spell_nature_starfall",
+    "Shadow Bolt": "spell_shadow_shadowbolt", "Drain Life": "spell_shadow_lifedrain02",
+    "Seal of Blood": "spell_holy_sealofblood", "Judgement of Blood": "spell_holy_sealofblood",
+    "Life Tap": "spell_shadow_burningspirit", "Shadow Word: Death": "spell_shadow_demonicfortitude",
 }
 
 
@@ -360,7 +382,7 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
             out.append("<p class='muted'>Nobody died.</p>")
         for death in dead:
             killer = death["killer"]
-            cause = (f"{esc(killer['spell'])} from {esc(killer['source'])} <span class='dmg'>{killer['amount']:,}</span>"
+            cause = (f"{icon_html(killer['spell'])}{esc(killer['spell'])} from {esc(killer['source'])} <span class='dmg'>{killer['amount']:,}</span>"
                      if killer else "<span class='muted'>no damage in the log just before</span>")
             out.append(f"<details class='death'><summary>{clock(death['t'] - fight['start'])} {who(death['who'])}: {cause} "
                        f"<span class='muted'>took {death['taken']:,}, healed {death['healed']:,}</span></summary>")
@@ -370,7 +392,7 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
                     over = f" <span class='muted'>({row['over']:,} too much)</span>" if row.get("over") else ""
                     amount = f"<span class='heal'>+{row['amount']:,}</span>{over}" if row["heal"] else f"<span class='dmg'>-{row['amount']:,}</span>"
                     hp = f"{row['health']:.0f}% health" if row["health"] is not None else ""
-                    out.append(f"<tr><td class='n'>-{death['t'] - row['t']:.1f} s</td><td class='n'>{amount}</td><td>{esc(row['spell'])}</td>"
+                    out.append(f"<tr><td class='n'>-{death['t'] - row['t']:.1f} s</td><td class='n'>{amount}</td><td>{icon_html(row['spell'])}{esc(row['spell'])}</td>"
                                f"<td>{who(row['source'])}</td><td class='muted'>{hp}</td></tr>")
                 out.append("</table>")
             out.append("</details>")
