@@ -522,6 +522,66 @@ def rewrite_pet_events(event: Event, pet_to_owner: dict[str, dict[str, str]]) ->
     )
 
 
+def reconstruct_totem_summons(events: list[Event]) -> dict[str, Any]:
+    """Emit synthetic SPELL_SUMMON lines linking Player totem casts to Creature totem GUIDs.
+
+    Without SPELL_SUMMON, totems that only appear as targets (such as Grounding Totem eating a
+    boss spell) show up under Unknown on Warcraft Logs.
+    """
+    already_summoned = {
+        e.dest_guid for e in events
+        if e.event_type == "SPELL_SUMMON" and e.dest_guid.startswith("Creature-")
+    }
+    recent_casts: list[dict[str, Any]] = []
+    lines: dict[int, list[str]] = {}
+    paired_guids: set[str] = set(already_summoned)
+    summoned = 0
+
+    for idx, event in enumerate(events):
+        if event.timestamp is None or event.fields is None:
+            continue
+        f = event.fields
+        if (
+            event.event_type == "SPELL_CAST_SUCCESS"
+            and event.source_guid.startswith("Player-")
+            and len(f) > 11
+            and "Totem" in f[10]
+        ):
+            recent_casts.append({
+                "idx": idx, "ts": event.timestamp, "ts_text": event.timestamp_text or event.timestamp.strftime("%m/%d %H:%M:%S.%f")[:-3],
+                "spell_id": f[9], "spell_name": f[10], "spell_school": f[11],
+                "p_guid": event.source_guid, "p_name": event.source_name, "p_flags": f[3], "p_rflags": f[4],
+                "paired": False,
+            })
+            continue
+
+        for guid, name, fi, rfi in (
+            (event.source_guid, event.source_name, 3, 4),
+            (event.dest_guid, event.dest_name, 7, 8),
+        ):
+            if not (guid.startswith("Creature-") and "Totem" in name and guid not in paired_guids and len(f) > rfi):
+                continue
+            totem_base = re.sub(r"\s+[IVX]+$", "", name).strip()
+            window = 45.0 if name == "Grounding Totem" else 120.0
+            for cast in reversed(recent_casts):
+                if cast["paired"]:
+                    continue
+                delta = (event.timestamp - cast["ts"]).total_seconds()
+                if delta > window:
+                    break
+                if delta >= 0 and (cast["spell_name"] == name or cast["spell_name"].startswith(totem_base)):
+                    cast["paired"] = True
+                    paired_guids.add(guid)
+                    payload = (
+                        f'SPELL_SUMMON,{cast["p_guid"]},"{cast["p_name"]}",{cast["p_flags"]},{cast["p_rflags"]},'
+                        f'{guid},"{name}",{f[fi]},{f[rfi]},{cast["spell_id"]},"{cast["spell_name"]}",{cast["spell_school"]}'
+                    )
+                    lines.setdefault(cast["idx"], []).append(f'{cast["ts_text"]}  {payload}\n')
+                    summoned += 1
+                    break
+    return {"lines": lines, "summoned": summoned}
+
+
 def pass_one_build_totem_registry(
     events: list[Event],
     window_seconds: float = 2.0,
@@ -1833,7 +1893,8 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
                  group_size: Optional[int],
                  companion_players: Optional[dict[str, list[dict[str, Any]]]] = None,
                  swing_landed_lines: Optional[dict[int, str]] = None,
-                 absorb_lines: Optional[dict[int, list[str]]] = None) -> tuple[list[str], dict[str, int]]:
+                 absorb_lines: Optional[dict[int, list[str]]] = None,
+                 totem_summon_lines: Optional[dict[int, list[str]]] = None) -> tuple[list[str], dict[str, int]]:
     combatant_lines = 0
     insert_before: dict[int, list[str]] = {}
     insert_after: dict[int, list[str]] = {}
@@ -1880,7 +1941,7 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
     output: list[str] = []
     retained = 0
     removed = 0
-    swing_landed_written = absorbs_written = 0
+    swing_landed_written = absorbs_written = totem_summons_written = 0
     for idx, event in enumerate(events):
         if idx in insert_before:
             output.extend(insert_before[idx])
@@ -1890,6 +1951,9 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
                 absorbs_written += len(absorb_lines[idx])
             output.append(event.output_line)
             retained += 1
+            if totem_summon_lines and idx in totem_summon_lines:
+                output.extend(totem_summon_lines[idx])
+                totem_summons_written += len(totem_summon_lines[idx])
             if swing_landed_lines and idx in swing_landed_lines:
                 output.append(swing_landed_lines[idx])
                 swing_landed_written += 1
@@ -1902,6 +1966,7 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
                     "combatant_info_lines": combatant_lines,
                     "swing_landed_lines": swing_landed_written,
                     "absorb_lines": absorbs_written,
+                    "totem_summon_lines": totem_summons_written,
                     "synthetic_encounter_ends": sum(len(v) for v in insert_after.values())}
 
 
@@ -2069,6 +2134,7 @@ def main() -> int:
             player_max_hp=player_max_hp,
         )
     absorb_summary = None if args.no_absorb_reconstruction else reconstruct_absorbs(events)
+    totem_summon_summary = reconstruct_totem_summons(events)
     # Measured HP from the companion wins over the estimate.
     swing_landed_lines: dict[int, str] = {}
     for summary in (overheal_summary, companion_summary):
@@ -2079,7 +2145,8 @@ def main() -> int:
         args.difficulty, args.group_size,
         companion_players=None if args.no_combatant_info else companion_players,
         swing_landed_lines=swing_landed_lines,
-        absorb_lines=absorb_summary.pop("lines") if absorb_summary else None)
+        absorb_lines=absorb_summary.pop("lines") if absorb_summary else None,
+        totem_summon_lines=totem_summon_summary["lines"])
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text("".join(output_lines), encoding="utf-8", newline="")

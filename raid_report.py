@@ -51,6 +51,10 @@ CONSUMABLES: dict[str, str] = {
 }
 CONSUMABLE_COLUMNS = ["Mana potion", "Healing potion", "Combat potion", "Other potion", "Healthstone", "Rune", "Drums", "Bomb or seed"]
 SELF_FEIGN = "5384"
+AIR_TOTEMS = {
+    "Grounding Totem", "Windfury Totem", "Wrath of Air Totem", "Grace of Air Totem",
+    "Tranquil Air Totem", "Nature Resistance Totem", "Sentry Totem",
+}
 
 
 def clock(seconds: float) -> str:
@@ -75,7 +79,7 @@ def analyse(events: list[Any], encounters: list[Any], amount_index: dict[str, in
     """Collect everything the report shows. All times are seconds since the first event."""
     timed = [e for e in events if e.timestamp is not None and e.fields]
     if not timed:
-        return {"fights": [], "breaks": [], "deaths": [], "consumables": {}, "uses": [], "span": 0.0}
+        return {"fights": [], "breaks": [], "deaths": [], "consumables": {}, "uses": [], "groundings": [], "span": 0.0}
     origin = timed[0].timestamp
 
     def at(moment: Any) -> float:
@@ -97,7 +101,9 @@ def analyse(events: list[Any], encounters: list[Any], amount_index: dict[str, in
     recent: dict[str, list[dict[str, Any]]] = defaultdict(list)
     feigned: dict[str, float] = {}
     controlled: dict[str, dict[str, Any]] = {}
-    deaths, breaks, uses = [], [], []
+    deaths, breaks, uses, groundings = [], [], [], []
+    open_grounding: dict[str, dict[str, Any]] = {}
+    grounding_by_guid: dict[str, dict[str, Any]] = {}
     consumables: dict[str, Counter] = defaultdict(Counter)
     boss_hp: dict[tuple[int, str], float] = {}
 
@@ -112,6 +118,30 @@ def analyse(events: list[Any], encounters: list[Any], amount_index: dict[str, in
             base = acl_index[kind][0]
             if len(fields) > base + 3 and fields[base] == event.dest_guid and number(fields[base + 3]) > 0:
                 health = 100.0 * number(fields[base + 2]) / number(fields[base + 3])
+
+        # Track hostile spells hitting a Grounding Totem (ignore self-Judgement IMMUNE quirks).
+        if (
+            event.dest_guid.startswith("Creature-")
+            and target == "Grounding Totem"
+            and event.source_guid != event.dest_guid
+            and kind in {"SPELL_CAST_SUCCESS", "SPELL_DAMAGE", "SPELL_PERIODIC_DAMAGE", "SPELL_AURA_APPLIED", "SPELL_MISSED"}
+            and len(fields) > 10
+        ):
+            g = grounding_by_guid.get(event.dest_guid)
+            if g is None:
+                candidates = [item for item in open_grounding.values() if 0 <= now - item["t"] <= 45.0]
+                if candidates:
+                    g = max(candidates, key=lambda item: item["t"])
+                    open_grounding.pop(g["who"], None)
+                    g["guid"] = event.dest_guid
+                    grounding_by_guid[event.dest_guid] = g
+            if g is not None:
+                g["outcome"] = "consumed"
+                g["active"] = now - g["t"]
+                g["by"] = g["by"] or source
+                g["spell"] = g["spell"] or fields[10]
+                if is_damage and len(fields) > amount_index[kind]:
+                    g["amount"] = number(fields[amount_index[kind]])
 
         if is_damage or is_heal:
             amount = number(fields[28]) if is_heal else number(fields[amount_index[kind]]) if len(fields) > amount_index[kind] else 0
@@ -162,6 +192,20 @@ def analyse(events: list[Any], encounters: list[Any], amount_index: dict[str, in
             spell_id = fields[9]
             if spell_id == SELF_FEIGN:
                 feigned[event.source_guid] = now
+            if fields[10] in AIR_TOTEMS:
+                prev = open_grounding.pop(source, None)
+                if prev is not None and now - prev["t"] < 45.0:
+                    prev["outcome"] = "replaced"
+                    prev["active"] = now - prev["t"]
+                    prev["replaced_by"] = fields[10]
+                if fields[10] == "Grounding Totem":
+                    g = {
+                        "t": now, "clock": event.timestamp.strftime("%H:%M:%S"), "who": source,
+                        "fight": fight_at(now), "outcome": "expired", "active": 45.0,
+                        "by": None, "spell": None, "amount": None, "replaced_by": None, "guid": None,
+                    }
+                    groundings.append(g)
+                    open_grounding[source] = g
             if spell_id in COOLDOWNS:
                 shown = target if target not in {"", "nil", source} else None
                 uses.append({"t": now, "who": source, "spell": COOLDOWNS[spell_id][0], "ready": now + COOLDOWNS[spell_id][1],
@@ -203,7 +247,7 @@ def analyse(events: list[Any], encounters: list[Any], amount_index: dict[str, in
             before = [u for u in uses if u["who"] == who and u["spell"] == spell and u["t"] <= fight["end"]]
             if not before or before[-1]["ready"] <= fight["start"]:
                 fight["unused"][spell].append(who)
-    return {"fights": fights, "breaks": breaks, "deaths": deaths, "consumables": consumables, "uses": uses, "span": at(timed[-1].timestamp)}
+    return {"fights": fights, "breaks": breaks, "deaths": deaths, "consumables": consumables, "uses": uses, "groundings": groundings, "span": at(timed[-1].timestamp)}
 
 
 # --------------------------------------------------------------------------- page
@@ -227,7 +271,7 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
         color = CLASS_COLORS.get(classes.get(name or "", ""))
         return f'<span style="color:{color}">{esc(name)}</span>' if color else esc(name)
 
-    fights, deaths, breaks, uses = data["fights"], data["deaths"], data["breaks"], data["uses"]
+    fights, deaths, breaks, uses, groundings = data["fights"], data["deaths"], data["breaks"], data["uses"], data.get("groundings", [])
     out = []
     kills = sum(f["kill"] for f in fights)
     in_fights = sum(f["end"] - f["start"] for f in fights)
@@ -237,8 +281,9 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
     if fights:
         out.append(f"<p>{kills} kills and {len(fights) - kills} wipes in {clock(night)}. "
                    f"{clock(in_fights)} of that was spent on bosses, {clock(night - in_fights)} on trash and breaks.</p>")
+    grounding_nav = "<a href='#grounding'>Grounding Totem</a>" if groundings else ""
     out.append("<nav><a href='#overview'>Overview</a><a href='#fights'>Deaths and cooldowns</a><a href='#breaks'>Crowd control breaks</a>"
-               "<a href='#potions'>Potions and healthstones</a><a href='#deaths'>Deaths per player</a></nav>")
+               f"{grounding_nav}<a href='#potions'>Potions and healthstones</a><a href='#deaths'>Deaths per player</a></nav>")
 
     out.append("<h2 id='overview'>Overview</h2><div class='wrap'><table><tr><th>Start</th><th>Boss</th><th>Result</th><th class='n'>Length</th>"
                "<th class='n'>Deaths</th><th>First death</th><th class='n'>Time since last boss</th></tr>")
@@ -303,6 +348,32 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
         out.append("</table></div>")
     else:
         out.append("<p class='muted'>None found.</p>")
+
+    if groundings:
+        out.append("<h2 id='grounding'>Grounding Totem</h2>")
+        by_shaman: dict[str, Counter] = defaultdict(Counter)
+        for g in groundings:
+            by_shaman[g["who"]][g["outcome"]] += 1
+        summary_parts = [
+            f"{who(n)}: {c['consumed']} consumed, {c['replaced'] + c['expired']} unused ({sum(c.values())} cast)"
+            for n, c in sorted(by_shaman.items(), key=lambda kv: (-sum(kv[1].values()), kv[0]))
+        ]
+        out.append(f"<p>{'; '.join(summary_parts)}</p>")
+        out.append("<div class='wrap'><table><tr><th>Time</th><th>Fight</th><th>Shaman</th><th>Outcome</th><th>Details</th><th class='n'>Active</th></tr>")
+        for g in groundings:
+            where = esc(fights[g["fight"]]["name"]) if g["fight"] is not None else "<span class='muted'>Trash</span>"
+            if g["outcome"] == "consumed":
+                status = "<span class='kill'>Consumed</span>"
+                dmg = f" <span class='dmg'>{g['amount']:,}</span>" if g["amount"] else ""
+                detail = f"{esc(g['spell'])} from {esc(g['by'])}{dmg}"
+            elif g["outcome"] == "replaced":
+                status = "<span class='muted'>Replaced</span>"
+                detail = f"<span class='muted'>by {esc(g['replaced_by'])}</span>"
+            else:
+                status = "<span class='muted'>Expired</span>"
+                detail = "<span class='muted'>unused (45 s)</span>"
+            out.append(f"<tr><td>{g['clock']}</td><td>{where}</td><td>{who(g['who'])}</td><td>{status}</td><td>{detail}</td><td class='n'>{g['active']:.1f} s</td></tr>")
+        out.append("</table></div>")
 
     out.append("<h2 id='potions'>Potions and healthstones</h2><div class='muted'>Uses over the whole log, and how many of them were during bosses.</div>")
     columns = [c for c in CONSUMABLE_COLUMNS if any(v[c] for v in data["consumables"].values())]

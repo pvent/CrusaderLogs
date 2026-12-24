@@ -14,6 +14,7 @@ from clean_tbc_logs import (
     build_output,
     build_output_path,
     raid_date,
+    reconstruct_totem_summons,
     detect_encounters,
     find_companion_data,
     get_latest_combat_log,
@@ -551,6 +552,31 @@ class ReportedIssueTests(unittest.TestCase):
         self.assertIn("<Bob>'s Static Charge", odd["Ann"])
         page, _ = awards_page(data, stats, "test", {})
         self.assertNotIn("<Bob>", page)
+
+    def test_grounding_totem_summon_and_report_outcome(self):
+        shaman = 'Player-1-00002CA0,"Opilka",0x514,0x0'
+        boss = 'Creature-0-1-0-0-21212-0000539F62,"Lady Vashj",0x10a48,0x0'
+        totem = 'Creature-0-1-0-0-5925-0000896126,"Grounding Totem",0x2114,0x0'
+        nobody = "0000000000000000,nil,0x80000000,0x80000000"
+        acl = "0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,332,0.0000,0"
+        rows = [
+            (10, f'SPELL_CAST_SUCCESS,{shaman},{nobody},8177,"Grounding Totem",0x8,{acl}'),
+            (12, f'SPELL_CAST_SUCCESS,{boss},{totem},38509,"Shock Blast",0x8,{acl}'),
+            (12, f'SPELL_DAMAGE,{boss},{totem},38509,"Shock Blast",0x8,{acl},8855,8855,-1,8,0,0,0,nil,nil,nil'),
+            (12, f'UNIT_DESTROYED,{nobody},{totem}'),
+            (25, f'SPELL_CAST_SUCCESS,{shaman},{nobody},8177,"Grounding Totem",0x8,{acl}'),
+            (35, f'SPELL_CAST_SUCCESS,{shaman},{nobody},10614,"Windfury Totem",0x8,{acl}'),
+            (50, f'SPELL_CAST_SUCCESS,{shaman},{nobody},8177,"Grounding Totem",0x8,{acl}'),
+        ]
+        events, _ = self.parse("".join(f"12/23 21:22:{at:02d}.000  {row}\n" for at, row in rows))
+        summons = reconstruct_totem_summons(events)
+        self.assertEqual(summons["summoned"], 1)
+        self.assertIn(f'SPELL_SUMMON,{shaman},{totem},8177,"Grounding Totem",0x8', summons["lines"][0][0])
+        data = analyse(events, [], DAMAGE_AMOUNT_FIELD_INDEX, ACL_EVENT_BASE_INDEX)
+        self.assertEqual(
+            [(g["outcome"], g["spell"], g["amount"]) for g in data["groundings"]],
+            [("consumed", "Shock Blast", 8855), ("replaced", None, None), ("expired", None, None)],
+        )
 
     def test_broken_config_is_reported(self):
         config = self.dir / "config.json"
