@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from clean_tbc_logs import (
+    reconstruct_absorbs,
     build_output,
     detect_encounters,
     find_companion_data,
@@ -444,6 +445,38 @@ class ReportedIssueTests(unittest.TestCase):
             self.assertEqual(found[0].status, status)
             self.assertEqual(found[0].start_line_number, 1)
             self.assertEqual(len(found), 1 if status == "completed" else 2)
+
+    def test_lurker_dive_is_one_fight(self):
+        # 23 December: 62 s without Lurker while his adds were fought.
+        boss = 'Creature-0-1-0-0-21217-0000000001,"The Lurker Below",0x10a48,0x0'
+        add = 'Creature-0-1-0-0-21873-0000000002,"Coilfang Guardian",0x10a48,0x0'
+        def hit(at, target):
+            return f'12/23 20:{at // 60:02d}:{at % 60:02d}.000  SPELL_DAMAGE,{self.PALA},"Pala",0x511,0x0,{target},1,"Hit",0x1,100,100,0,0,0,0\n'
+        text = "".join(hit(at, boss) for at in (300, 302, 320, 400)) + hit(430, add) + "".join(hit(at, boss) for at in (462, 480))
+        text += f"12/23 20:08:20.000  UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,{boss}\n"
+        events, _ = self.parse(text)
+        found = [e for e in detect_encounters(events, load_definitions(None), confirm_window=8.0) if e.encounter_id == 624]
+        self.assertEqual([e.status for e in found], ["completed"])
+
+    def test_absorbs_are_credited_to_the_shield_caster(self):
+        mob = 'Creature-0-1-0-0-21246-0000000001,"Sporebat",0xa48,0x0'
+        tank, priest = 'Player-1-00000001,"Tank-",0x514,0x0', 'Player-1-00000002,"Priest-",0x514,0x0'
+        acl = "0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,332,0.0000,0"
+        def aura(second, kind, who, spell):
+            return f"12/23 20:00:{second:02d}.000  SPELL_AURA_{kind},{who},{tank},{spell},0x2,BUFF\n"
+        miss = f'SPELL_MISSED,{mob},{tank},38924,"Spore Burst",0x8,ABSORB,nil,587,0\n'
+        text = (f"12/23 20:00:01.000  {miss}" + aura(2, "APPLIED", priest, '25218,"Power Word: Shield"') + f"12/23 20:00:03.000  {miss}"
+                + aura(4, "APPLIED", tank, '37515,"Blade Turning"')
+                + f"12/23 20:00:05.000  SWING_DAMAGE,{mob},{tank},{acl},300,300,-1,1,0,0,500,nil,nil,nil\n"
+                + aura(6, "REMOVED", priest, '25218,"Power Word: Shield"') + aura(6, "REMOVED", tank, '37515,"Blade Turning"')
+                + f"12/23 20:00:07.000  {miss}")
+        events, _ = self.parse(text)
+        result = reconstruct_absorbs(events)
+        self.assertEqual((result["casters"], result["uncredited"]), ({"Priest": 887, "Tank": 200}, 1174))
+        spell, swing = result["lines"][2][0], result["lines"][4]
+        self.assertTrue(spell.rstrip().endswith('38924,"Spore Burst",0x8,Player-1-00000002,"Priest",0x514,0x0,25218,"Power Word: Shield",0x2,587,587,nil'))
+        self.assertEqual((len(spell.split(",")), len(swing), len(swing[0].split(","))), (22, 2, 19))
+        self.assertTrue(swing[1].rstrip().endswith("300,800,nil"))
 
     def test_broken_config_is_reported(self):
         config = self.dir / "config.json"

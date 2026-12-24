@@ -16,6 +16,7 @@ Combat log post-processor for custom **TBC Classic 2.5.3** server logs (`WoWComb
    - Custom TBC 2.5.3 logs emit `overhealing = 0` on every `SPELL_HEAL` / `SPELL_PERIODIC_HEAL`.
    - Tracks per-unit (`Player-` and `Pet-`) HP deficit (`missing_hp`) across all damage and heal events and writes the calculated overhealing into **column 30** so Warcraft Logs natively displays Effective Healing and Overheal %.
    - Accounts for unlogged self-HP costs (**Life Tap**, **Shadow Word: Death** backlash, **Bloodrage**), deaths, zone changes, and out-of-combat resets.
+   - **Absorbs:** the server logs how much was absorbed but never by whom. The parser adds the missing `SPELL_ABSORBED` lines from the shield active on the target (Power Word: Shield, wards, Ice Barrier and so on). Absorbs without a visible shield stay uncredited.
    - Outputs per-healer overhealing and per-player HP-deficit summaries in `*.diagnostics.json`.
 
 3. **Pet, Totem & Cross-Class Proc Attribution**
@@ -94,6 +95,7 @@ python clean_tbc_logs.py -o "D:\ProcessedLogs"
 | `--purge` / `--full` | `--purge` | Purge outside encounter windows vs. keep full log |
 | `--wipe-idle-seconds` | `30.0` | Seconds of boss combat idle before closing as a wipe (`0` disables) |
 | `--group-size` | *(auto 10/25)* | Override synthetic `ENCOUNTER_*` group size |
+| `--no-absorb-reconstruction` | `False` | Do not credit shields to their caster |
 | `--no-overheal-reconstruction` | `False` | Disable HP-deficit overhealing calculation |
 | `--no-self-damage-heuristics` | `False` | Disable Life Tap / SW:D / Bloodrage HP-cost heuristics |
 | `--out-of-combat-reset-seconds` | `15.0` | Reset unit HP deficit after N seconds without damage |

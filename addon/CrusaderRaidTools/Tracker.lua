@@ -2,7 +2,7 @@
 local _, ns = ...
 
 local WHITE = "Interface\\Buttons\\WHITE8X8"
-local HEADER = 20
+local HEADER = 22
 
 ---------------------------------------------------------------- shared helpers
 
@@ -83,12 +83,39 @@ function ns.RestorePosition(frame, key, point, x, y)
     if p then frame:SetPoint(p[1], UIParent, p[2], p[3], p[4]) else frame:SetPoint(point, UIParent, point, x, y) end
 end
 
+-- Windows in order of use, the last one on top. Each gets its own range of frame levels, so the
+-- text and buttons of two overlapping windows never mix.
+local stack = {}
+local function restack()
+    for i, f in ipairs(stack) do f:SetFrameLevel(i * 20) end
+end
+
+local function focus(window)
+    if stack[#stack] == window then return end
+    for i, f in ipairs(stack) do
+        if f == window then table.remove(stack, i) break end
+    end
+    stack[#stack + 1] = window
+    restack()
+end
+
+-- Clicks on a button do not reach its window, so look for the topmost window under the mouse.
+local watcher = CreateFrame("Frame")
+pcall(watcher.RegisterEvent, watcher, "GLOBAL_MOUSE_DOWN")
+watcher:SetScript("OnEvent", function()
+    for i = #stack, 1, -1 do
+        if stack[i]:IsShown() and stack[i]:IsMouseOver() then focus(stack[i]) return end
+    end
+end)
+
 function ns.Window(name, title, width, height)
     local f = CreateFrame("Frame", name, UIParent)
     f:SetSize(width, height)
     f:SetFrameStrata("HIGH")
     f:EnableMouse(true)
-    f.bg = ns.Fill(f, "BACKGROUND", 0.06, 0.07, 0.09, 0.96)
+    f.bg = ns.Fill(f, "BACKGROUND", 0.06, 0.07, 0.09, 1)
+    f:SetScript("OnShow", focus)
+    f:SetScript("OnMouseDown", focus)
     f.bg:SetAllPoints()
     local bar = CreateFrame("Frame", nil, f)
     bar:SetPoint("TOPLEFT")
@@ -106,6 +133,7 @@ function ns.Window(name, title, width, height)
     local close = ns.TextButton(bar, "X", 20, function() f:Hide() end)
     close:SetPoint("RIGHT", -3, 0)
     ns.MakeMovable(f, bar, name)
+    bar:SetScript("OnMouseDown", function() focus(f) end)
     f:Hide()
     if UISpecialFrames then UISpecialFrames[#UISpecialFrames + 1] = name end
     return f
@@ -316,7 +344,7 @@ function ns.RefreshTracker()
     tracker.bg:SetVertexColor(0.04, 0.05, 0.07, s.bgAlpha)
     tracker.header:SetShown(s.showTitle)
     local done, total = ns.TalentProgress()
-    tracker.info:SetText(ns.testMode and "TEST" or done < total and ("talents " .. done .. "/" .. total) or "")
+    tracker.info:SetText(ns.testMode and "TEST" or done < total and string.format("Talents |cffffffff%d/%d|r", done, total) or "")
 
     local top = s.showTitle and HEADER or 0
     local col, y, count, tallest = 0, 0, 0, 0
@@ -366,20 +394,19 @@ function ns.CreateTracker()
     local h = CreateFrame("Frame", nil, tracker)
     h:SetHeight(HEADER)
     tracker.header = h
-    local fill = ns.Fill(h, "BACKGROUND", 0.09, 0.11, 0.15, 0.9)
+    local fill = ns.Fill(h, "BACKGROUND", 0.06, 0.07, 0.09, 1)
     fill:SetAllPoints()
-    local title = ns.Text(h, 11)
-    title:SetPoint("LEFT", 6, 0)
-    title:SetText("|cff4fc3f7Cooldowns|r")
-    local gear = ns.TextButton(h, "Options", 48, function() ns.ToggleOptions() end)
+    -- Buttons keep their size; the text only gets the room that is left, so nothing overlaps.
+    local gear = ns.TextButton(h, "Options", 54, function() ns.ToggleOptions() end)
     gear:SetPoint("RIGHT", -2, 0)
-    gear:SetHeight(16)
-    local ready = ns.TextButton(h, "Check", 40, function() ns.ShowReadiness() end)
-    ready:SetPoint("RIGHT", gear, "LEFT", -2, 0)
-    ready:SetHeight(16)
-    tracker.info = ns.Text(h, 9)
-    tracker.info:SetPoint("LEFT", title, "RIGHT", 6, 0)
-    tracker.info:SetTextColor(0.6, 0.65, 0.7)
+    gear:SetHeight(18)
+    local ready = ns.TextButton(h, "Check", 46, function() ns.ShowReadiness() end)
+    ready:SetPoint("RIGHT", gear, "LEFT", -3, 0)
+    ready:SetHeight(18)
+    tracker.info = ns.Text(h, 11)
+    tracker.info:SetPoint("LEFT", 6, 0)
+    tracker.info:SetPoint("RIGHT", ready, "LEFT", -4, 0)
+    tracker.info:SetTextColor(0.7, 0.76, 0.82)
     ns.MakeMovable(tracker, h, "tracker", function() return ns.set.locked end)
     ns.RestorePosition(tracker, "tracker", "CENTER", 320, 0)
 end

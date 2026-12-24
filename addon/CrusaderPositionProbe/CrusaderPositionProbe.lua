@@ -540,7 +540,7 @@ frame:SetScript("OnEvent", function(_, event, ...)
         auto = db.auto
         if auto and not db.scan then scan() end
         if auto then
-            say(string.format("Recording. Saved so far: %d runs, %d boss pulls.", #db.runs, #db.pulls))
+            say(string.format("|cff19ff19RECORDING.|r Saved so far: %d runs, %d boss pulls.", #db.runs, #db.pulls))
         else
             say("|cffff5555Not recording.|r Type /posprobe start.")
         end
@@ -577,6 +577,7 @@ local commands = {
     status = function()
         local db, n = database(), 0
         for _ in pairs(db.guardians) do n = n + 1 end
+        say(auto and "|cff19ff19RECORDING.|r Results reach the file on /reload or logout." or "|cffff5555NOT RECORDING.|r Type /posprobe start.")
         say(string.format("Automatic: %s | combat log: %s | runs %d | boss pulls %d | boss events %d | heals %d | guardians %d | position samples %d",
             auto and "on" or "off", LoggingCombat() and "on" or "OFF", #db.runs, #db.pulls, #db.encounters, #db.heals, n, #db.track))
     end,

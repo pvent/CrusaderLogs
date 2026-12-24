@@ -66,6 +66,7 @@
       "name": "Netherspite",
       "encounter_id": 659,
       "instance_id": 532,
+      "wipe_idle_seconds": 60,
       "members": ["Netherspite"]
     },
     {
@@ -78,6 +79,8 @@
       "name": "Nightbane",
       "encounter_id": 662,
       "instance_id": 532,
+      "wipe_idle_seconds": 90,
+      "combat_targets": ["Restless Skeleton"],
       "members": ["Nightbane"]
     },
     {
@@ -116,6 +119,8 @@
       "name": "The Lurker Below",
       "encounter_id": 624,
       "instance_id": 548,
+      "wipe_idle_seconds": 90,
+      "combat_targets": ["Coilfang Guardian", "Coilfang Ambusher"],
       "members": ["The Lurker Below"]
     },
     {
@@ -275,6 +280,8 @@
       "name": "Illidan Stormrage",
       "encounter_id": 609,
       "instance_id": 564,
+      "wipe_idle_seconds": 90,
+      "combat_targets": ["Flame of Azzinoth"],
       "members": ["Illidan Stormrage"]
     },
     {

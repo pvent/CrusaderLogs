@@ -1,70 +1,67 @@
 # Next steps
 
-Status after the raid of 23 December 2026. Do the parts in order.
+Status on 24 December 2026, after the raid log and the Sethekk Halls test.
 
-## 1. Which data is missing
+## 1. What is answered and what is open
 
-| Data | Status | What to do |
-|---|---|---|
-| `CrusaderLogTracker.lua` | Received, good | Nothing |
-| `CrusaderRaidTools.lua` | Received, good | Nothing |
-| `WoWCombatLog*.txt` from that raid | **Missing** | Upload it, see part 2. No new raid needed |
-| `CrusaderPositionProbe.lua` | **Received, but empty** | Look for a fuller copy, see part 2. If there is none, record again, see parts 4 and 5 |
+| Question | Answer |
+|---|---|
+| Positions inside instances | **Blocked by the 2.5.3 client.** In Sethekk Halls every position function returned nothing for all units, even yourself, and so did facing. The raid log has only zeros too. No more position tests are needed |
+| Kael'thas as one fight | Confirmed on the real log: one kill, 11:30 |
+| Lurker as one fight | Fixed, confirmed on the real log: one kill, 3:53 |
+| Absorbs | Parser now credits them. **Open:** check that Warcraft Logs shows them |
+| Difficulty ID for kills on Warcraft Logs | **Open:** needs two uploads, see part 3 |
+| Overhealing check, food and flask IDs, guardian owners, boss events | **Open:** needs a filled probe file from a raid, see part 4 |
 
-## 2. Look for the missing files first
+The uploaded `CrusaderPositionProbe.lua` files are not the ones the game is using: version 1.3.0 always writes a
+`history` list, and they have none. Search the whole client folder for `CrusaderPositionProbe.lua` and take the one with
+**today's date and more than 1 KB**. It is useful for its list of client functions, but not urgent.
 
-Do this **before starting the game**, because the game can overwrite the backup file.
-
-1. In the client folder open `WTF/Account/` and search for `CrusaderPositionProbe.lua`. Check every account folder.
-2. Also look for `CrusaderPositionProbe.lua.bak`, the copy from the save before.
-3. Keep every one that is **larger than 1 KB**. If all are tiny, that recording is gone.
-4. In the `Logs` folder find the `WoWCombatLog*.txt` from 23 December.
-5. Put the files in a **zip** and upload that. Git ignores `WoWCombatLog*.txt` in this repo, so an unzipped log
-   is silently left out. GitHub refuses files over 100 MB, or over 25 MB when uploaded in the browser.
-
-The files contain character names, and the log contains everything the combat log saw. Upload them only if that is
-fine for everyone who can see the repo.
-
-## 3. Update the addons
+## 2. Update the addons
 
 Close the game. Copy all three folders from `addon/` to `Interface/AddOns/` and replace the old ones.
 Your settings stay, they are stored in `WTF`.
 
 | Addon | Version | Needed? | What changed |
 |---|---|---|---|
-| `CrusaderRaidTools` | 2.2.0 | Yes | Rebuff list, crowd control breaks, invites, spell targets, less inspect spam |
+| `CrusaderRaidTools` | 2.2.1 | Yes | Readable header, windows no longer mix, rebuff list, crowd control breaks, invites, spell targets, less inspect spam |
 | `CrusaderLogTracker` | 2.2.1 | Yes | Less inspect spam |
-| `CrusaderPositionProbe` | 1.3.0 | Yes, until the position question is answered | Starts by itself, warns when not recording |
+| `CrusaderPositionProbe` | 1.3.1 | For the next raid | Says clearly whether it is recording |
 
 Turn off your other combat log addon: `CrusaderRaidTools` starts the log in raids and dungeons.
-Also update the parser (`clean_tbc_logs.py` and `tbc_encounters.json`), which now treats Kael'thas as one fight.
+Also update the parser (`clean_tbc_logs.py` and `tbc_encounters.json`), which now treats Kael'thas and Lurker as one fight and credits
+shields to their caster.
 
-## 4. Short test, no raid needed
+## 3. Warcraft Logs test, no raid needed
 
-One other player and any dungeon are enough. This can already show whether the client gives positions of other players
-inside an instance.
+Use the original, unsplit log of 23 December:
 
-1. Log in. The chat should say `[PosProbe] Recording`. If it says `Not recording`, type `/posprobe start`.
-2. Group up, enter the dungeon, stand near each other and type `/posprobe all party`.
-3. Walk a few seconds, type `/posprobe all party2`, then fight something.
-4. Type `/posprobe status`. `runs` must be above 0.
-5. Check the rebuff list: outside combat, with someone missing your buff, click the name. Does it cast?
-6. Type `/reload` and upload `CrusaderPositionProbe.lua`. It should be larger than 1 KB.
+```
+python clean_tbc_logs.py "<raw log>" -o normal.txt
+python clean_tbc_logs.py "<raw log>" -o tbc-ids.txt --difficulty 176
+```
 
-## 5. Next raid
+Upload both and compare:
+1. Do kills count as kills in one of them?
+2. Healing tab: does Power Word: Shield show for the priests? The parser prints the expected totals under `Absorbs credited`
+   (for all of the raid, trash included).
+3. Is Lurker one fight, and Kael'thas too?
+
+If the healing looks wrong, add `--no-absorb-reconstruction` and upload again to compare.
+
+## 4. Next raid
 
 The raid does not need the same people, and nobody else needs an addon. A raid is needed for boss events, the difficulty
 ID, buffs at the pull and healing on many players.
 
 **Before**
 - The 23 December data is already in the repo, so `/clt clear` is safe now. Do **not** clear the probe.
-- `/posprobe status` must say `Automatic: on` and `combat log: on` once you are inside the raid.
+- `/posprobe status` must say `RECORDING` and `combat log: on` once you are inside the raid.
 
 **During**
 - After the first boss, `/posprobe status` must show `boss pulls` above 0.
 - `/reload` after every second boss. The game saves addon data only on `/reload` or logout.
 - Turn on enemy nameplates (`V`).
-- Open the world map once inside: do you see dots for other raid members? Write down yes or no.
 - Write down any error or message spam, best with a screenshot.
 
 **After**
@@ -75,18 +72,8 @@ ID, buffs at the pull and healing on many players.
    - `WTF/Account/<ACCOUNT>/SavedVariables/CrusaderLogTracker.lua`
    - `WTF/Account/<ACCOUNT>/SavedVariables/CrusaderRaidTools.lua`
 
-## 6. What each file answers
+## 5. For the Chronicle owner
 
-| Question | Raw log | Probe |
-|---|---|---|
-| Is Kael'thas one fight on the real log? | Needed | |
-| Which difficulty ID makes Warcraft Logs count kills? | Needed | Helps |
-| Do positions of other players work in instances? | | Needed |
-| Is the calculated overhealing right? | Needed | Needed |
-| Which food, flask and elixir IDs does the server use? | | Needed |
-| Who owns guardians such as Water Elementals? | Helps | Needed |
-
-For the Warcraft Logs test see [`position-probe-test.md`](position-probe-test.md#warcraft-logs-kill-tag).
-
-Still open with the Chronicle owner: which client (2.4.3 or 2.5.3) his replay came from, and whether he can share the
-2.5.3 companion test version.
+- Which client did the replay come from? The 2.5.3 client blocks positions in instances for every addon.
+- If it came from 2.4.3: did it record real positions inside a TBC raid?
+- Can he share the 2.5.3 companion test version?

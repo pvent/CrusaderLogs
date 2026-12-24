@@ -1021,6 +1021,106 @@ def reconstruct_overhealing(
     }
 
 
+# Shields that absorb damage: name or spell ID -> (seconds it can last, damage schools it covers).
+ANY_SCHOOL = 0x7F
+ABSORB_SHIELDS: dict[str, tuple[int, int]] = {
+    "Fire Ward": (30, 0x04), "Frost Ward": (30, 0x10), "Shadow Ward": (30, 0x20),
+    "28511": (3600, 0x04), "17543": (3600, 0x04), "28512": (3600, 0x10), "17544": (3600, 0x10),
+    "28513": (3600, 0x08), "17546": (3600, 0x08), "28537": (3600, 0x20), "17548": (3600, 0x20),
+    "28536": (3600, 0x40), "17549": (3600, 0x40), "28538": (3600, 0x02),
+    "Blade Turning": (30, ANY_SCHOOL), "Power Word: Shield": (30, ANY_SCHOOL),
+    "Sacrifice": (30, ANY_SCHOOL), "Arcane Barrier": (30, ANY_SCHOOL),
+    "Ice Barrier": (60, ANY_SCHOOL), "Mana Shield": (60, ANY_SCHOOL),
+}
+SHIELD_ORDER = {key: order for order, key in enumerate(ABSORB_SHIELDS)}
+SHIELD_CAP_PER_HIT = {"Blade Turning": 200}
+
+
+def reconstruct_absorbs(events: list[Event]) -> dict[str, Any]:
+    """Build the SPELL_ABSORBED lines this server never writes, so shields count for their caster.
+
+    Damage and miss events hold the absorbed amount but not the shield. The shield is the one active
+    on the target; with several, school wards go first. Absorbs without a visible shield stay uncredited.
+    """
+    active: dict[str, dict[str, tuple[datetime, list[str], list[str]]]] = {}
+    lines: dict[int, list[str]] = {}
+    casters: dict[str, int] = {}
+    credited = uncredited = shared = 0
+
+    def unit(guid: str, name: str, flags: str, raid_flags: str) -> str:
+        return f"{guid},{'nil' if name == 'nil' else json.dumps(name, ensure_ascii=False)},{flags},{raid_flags}"
+
+    def current_fields(event: Event) -> list[str]:
+        match = TIMESTAMP_RE.match(event.output_line.rstrip("\r\n"))
+        return parse_csv_payload(match.group(2)) if match else list(event.fields or [])
+
+    for idx, event in enumerate(events):
+        et, fields = event.event_type or "", event.fields
+        if fields is None or event.timestamp is None:
+            continue
+        if et == "SPELL_ABSORBED":
+            return {"lines": {}, "credited": 0, "uncredited": 0, "shared": 0, "casters": {}, "already_logged": True}
+        if not event.dest_guid.startswith("Player-"):
+            continue
+        if et in {"SPELL_AURA_APPLIED", "SPELL_AURA_REFRESH", "SPELL_AURA_REMOVED"} and len(fields) > 11:
+            key = fields[9] if fields[9] in ABSORB_SHIELDS else fields[10]
+            if key not in ABSORB_SHIELDS:
+                continue
+            if et == "SPELL_AURA_REMOVED":
+                active.get(event.dest_guid, {}).pop(key, None)
+            else:
+                now = current_fields(event)
+                active.setdefault(event.dest_guid, {})[key] = (event.timestamp, now[1:5], now[9:12])
+            continue
+
+        swing = et.startswith("SWING_")
+        amount = dealt = 0
+        try:
+            if et in DAMAGE_AMOUNT_FIELD_INDEX and et != "ENVIRONMENTAL_DAMAGE":
+                base = DAMAGE_AMOUNT_FIELD_INDEX[et]
+                if len(fields) > base + 6:
+                    dealt, amount = max(0, int(fields[base])), int(fields[base + 6])
+                    school = int(fields[base + 3])
+            elif et.endswith("_MISSED"):
+                base = 9 if swing else 12
+                if len(fields) > base + 2 and fields[base] == "ABSORB":
+                    amount = int(fields[base + 2])
+                    school = 1 if swing else int(fields[11], 0)
+        except ValueError:
+            continue
+        if amount <= 0:
+            continue
+
+        shields = sorted(
+            (SHIELD_ORDER[key], key, data) for key, data in active.get(event.dest_guid, {}).items()
+            if (event.timestamp - data[0]).total_seconds() <= ABSORB_SHIELDS[key][0] + 1 and ABSORB_SHIELDS[key][1] & school
+        )
+        if not shields:
+            uncredited += amount
+            continue
+        shared += len(shields) > 1
+        now, left, total = current_fields(event), amount, amount + dealt
+        prefix = unit(*now[1:5]) + "," + unit(*now[5:9])
+        if not swing:
+            prefix += f",{now[9]},{json.dumps(now[10], ensure_ascii=False)},{now[11]}"
+        for position, (_, key, (_, caster, spell)) in enumerate(shields):
+            last = position == len(shields) - 1
+            part = min(left, SHIELD_CAP_PER_HIT.get(key, left))
+            if part <= 0:
+                break
+            lines.setdefault(idx, []).append(
+                f"{event.timestamp_text}  SPELL_ABSORBED,{prefix},{unit(*caster)},"
+                f"{spell[0]},{json.dumps(spell[1], ensure_ascii=False)},{spell[2]},{part},{total},nil\n")
+            name = caster[1]
+            casters[name] = casters.get(name, 0) + part
+            credited += part
+            left -= part
+            if last:
+                uncredited += left
+    return {"lines": lines, "credited": credited, "uncredited": uncredited, "shared": shared,
+            "casters": dict(sorted(casters.items(), key=lambda kv: -kv[1])), "already_logged": False}
+
+
 # Version 1 stored one sample per string, version 2 joins many with ";".
 COMPANION_SAMPLE_RE = re.compile(
     r'(?<=[";])(\d{1,2}/\d{1,2} \d{2}:\d{2}:\d{2}\.\d{3}),([^",;]+),(\d+),(\d+),(-?\d+),(\d+),(\d+)(?=[";])'
@@ -1709,7 +1809,8 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
                  pre_pull: float, post_pull: float, difficulty: Optional[int],
                  group_size: Optional[int],
                  companion_players: Optional[dict[str, list[dict[str, Any]]]] = None,
-                 swing_landed_lines: Optional[dict[int, str]] = None) -> tuple[list[str], dict[str, int]]:
+                 swing_landed_lines: Optional[dict[int, str]] = None,
+                 absorb_lines: Optional[dict[int, list[str]]] = None) -> tuple[list[str], dict[str, int]]:
     combatant_lines = 0
     insert_before: dict[int, list[str]] = {}
     insert_after: dict[int, list[str]] = {}
@@ -1756,11 +1857,14 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
     output: list[str] = []
     retained = 0
     removed = 0
-    swing_landed_written = 0
+    swing_landed_written = absorbs_written = 0
     for idx, event in enumerate(events):
         if idx in insert_before:
             output.extend(insert_before[idx])
         if idx in keep_indices:
+            if absorb_lines and idx in absorb_lines:
+                output.extend(absorb_lines[idx])
+                absorbs_written += len(absorb_lines[idx])
             output.append(event.output_line)
             retained += 1
             if swing_landed_lines and idx in swing_landed_lines:
@@ -1774,6 +1878,7 @@ def build_output(events: list[Event], encounters: list[EncounterResult], purge: 
                     "synthetic_encounter_starts": sum(len(v) for v in insert_before.values()) - combatant_lines,
                     "combatant_info_lines": combatant_lines,
                     "swing_landed_lines": swing_landed_written,
+                    "absorb_lines": absorbs_written,
                     "synthetic_encounter_ends": sum(len(v) for v in insert_after.values())}
 
 
@@ -1822,6 +1927,8 @@ def main() -> int:
                          help="Do not remove the observed trailing '-' from Player GUID names")
     parser.add_argument("--no-overheal-reconstruction", action="store_true",
                          help="Do not reconstruct overhealing from per-unit HP deficits")
+    parser.add_argument("--no-absorb-reconstruction", action="store_true",
+                         help="Do not add SPELL_ABSORBED lines that credit shields to their caster")
     parser.add_argument("--no-self-damage-heuristics", action="store_true",
                          help="Disable Life Tap / Shadow Word: Death / Bloodrage HP-cost heuristics")
     parser.add_argument("--out-of-combat-reset-seconds", type=float, default=15.0,
@@ -1931,6 +2038,7 @@ def main() -> int:
             out_of_combat_reset_seconds=args.out_of_combat_reset_seconds,
             player_max_hp=player_max_hp,
         )
+    absorb_summary = None if args.no_absorb_reconstruction else reconstruct_absorbs(events)
     # Measured HP from the companion wins over the estimate.
     swing_landed_lines: dict[int, str] = {}
     for summary in (overheal_summary, companion_summary):
@@ -1940,7 +2048,8 @@ def main() -> int:
         events, encounters, purge_enabled, args.pre_pull_seconds, args.post_pull_seconds,
         args.difficulty, args.group_size,
         companion_players=None if args.no_combatant_info else companion_players,
-        swing_landed_lines=swing_landed_lines)
+        swing_landed_lines=swing_landed_lines,
+        absorb_lines=absorb_summary.pop("lines") if absorb_summary else None)
 
     output_path.write_text("".join(output_lines), encoding="utf-8", newline="")
     diagnostics.update({
@@ -1954,6 +2063,7 @@ def main() -> int:
         "output_counts": output_counts,
         "companion_acl": companion_summary,
         "overhealing": overheal_summary,
+        "absorbs": absorb_summary,
         "encounters": [serialize_encounter(encounter, events) for encounter in encounters],
         "encounter_counts": {
             "detected": len(encounters),
@@ -2016,6 +2126,13 @@ def main() -> int:
             f"raw={overheal_summary['total_raw_healing']:,} eff={overheal_summary['total_effective_healing']:,} "
             f"oh={overheal_summary['total_overhealing']:,} ({overheal_summary['overall_overheal_pct']}%)"
         )
+    if absorb_summary is not None and not absorb_summary["already_logged"]:
+        print(
+            f"Absorbs credited: {absorb_summary['credited']:,} | no visible shield: {absorb_summary['uncredited']:,} | "
+            f"SPELL_ABSORBED lines: {output_counts['absorb_lines']}"
+        )
+        for name, amount in absorb_summary["casters"].items():
+            print(f"  {name}: {amount:,} absorbed")
     for pet in diagnostics["unmapped_pet_guids"]:
         names = ", ".join(name for name in pet["names"] if name)
         print(f"  WARNING: no owner link for pet {pet['guid']} ({names or 'unknown name'})")
