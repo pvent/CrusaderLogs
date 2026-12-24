@@ -2153,18 +2153,21 @@ def main() -> int:
     awards_picture = None
     published_url = None
     player_classes = {info["name"]: info["class"] for info in diagnostics["inferred_player_classes"].values()}
+    from publish_pages import publish_to_pages, raid_label
+    raid_title = raid_label(encounters)
+    date_label = f"{raid_start.day} {raid_start:%B}" if raid_start else resolved_input.name
+    page_title = f"{raid_title} — {date_label}" if raid_title else date_label
     if not args.no_report or args.awards:
         from raid_report import analyse, build_page
         report_data = analyse(events, encounters, DAMAGE_AMOUNT_FIELD_INDEX, ACL_EVENT_BASE_INDEX)
         if not args.no_report:
-            raid_report_path.write_text(build_page(report_data, resolved_input.name, player_classes), encoding="utf-8")
+            raid_report_path.write_text(build_page(report_data, page_title, player_classes), encoding="utf-8")
         if args.awards:
             from raid_awards import write_awards
             awards_picture = write_awards(
-                awards_path, events, report_data, player_classes, f"{raid_start.day} {raid_start:%B}" if raid_start else resolved_input.name, DAMAGE_AMOUNT_FIELD_INDEX,
+                awards_path, events, report_data, player_classes, page_title, DAMAGE_AMOUNT_FIELD_INDEX,
             )
     if args.publish:
-        from publish_pages import publish_to_pages
         kills = sum(e.completed for e in encounters)
         wipes = sum(e.status == "wipe" for e in encounters)
         day_label = f"{resolved_day:%Y-%m-%d}" if resolved_day else output_path.stem
@@ -2176,6 +2179,7 @@ def main() -> int:
                 "awards.html": awards_path if args.awards else None,
                 "awards.png": awards_picture,
             },
+            title=raid_title,
             summary=f"{kills} kills, {wipes} wipes",
             branch=args.pages_branch,
         )

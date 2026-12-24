@@ -16,6 +16,26 @@ from typing import Any, Optional
 
 DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
+INSTANCE_NAMES: dict[int, str] = {
+    532: "Karazhan",
+    534: "Mount Hyjal",
+    544: "Magtheridon's Lair",
+    548: "Serpentshrine Cavern",
+    550: "Tempest Keep",
+    564: "Black Temple",
+    565: "Gruul's Lair",
+    568: "Zul'Aman",
+    580: "Sunwell Plateau",
+}
+
+
+def raid_label(encounters: list[Any]) -> str:
+    """Ordered raid name(s) covered by the encounters, e.g. 'Serpentshrine Cavern & Tempest Keep'."""
+    names = list(dict.fromkeys(
+        INSTANCE_NAMES[e.instance_id] for e in encounters if getattr(e, "instance_id", None) in INSTANCE_NAMES
+    ))
+    return " & ".join(names)
+
 INDEX_STYLE = """
 :root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#111318;color:#d5dae1;font:15px/1.5 "Segoe UI",system-ui,sans-serif}
 main{max-width:760px;margin:0 auto;padding:40px 20px 80px}h1{font-size:26px;margin:0 0 6px;color:#fff}
@@ -39,17 +59,20 @@ def build_index(root: Path) -> str:
             links.append(f'<a href="{folder.name}/awards.png">Awards image</a>')
         if not links:
             continue
-        summary = ""
+        title, summary = "", ""
         meta_path = folder / "meta.json"
         if meta_path.is_file():
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                summary = str(meta.get("summary", ""))
+                title = str(meta.get("title", "")).strip()
+                summary = str(meta.get("summary", "")).strip()
             except (OSError, ValueError):
                 pass
-        meta_html = f'<div class="meta">{html.escape(summary)}</div>' if summary else ""
+        heading = title or folder.name
+        sub_parts = ([folder.name] if title else []) + ([summary] if summary else [])
+        meta_html = f'<div class="meta">{html.escape(" · ".join(sub_parts))}</div>' if sub_parts else ""
         entries.append(
-            f'<li><div><div class="date">{html.escape(folder.name)}</div>{meta_html}</div>'
+            f'<li><div><div class="date">{html.escape(heading)}</div>{meta_html}</div>'
             f'<div class="links">{"".join(links)}</div></li>'
         )
     body = f"<ul>{''.join(entries)}</ul>" if entries else '<p class="muted">No raids published yet.</p>'
@@ -83,6 +106,7 @@ def publish_to_pages(
     repo_dir: Path,
     raid_day: str,
     files: dict[str, Optional[Path]],
+    title: str = "",
     summary: str = "",
     branch: str = "pages",
     push: bool = True,
@@ -101,8 +125,10 @@ def publish_to_pages(
             for name, src in files.items():
                 if src is not None and src.is_file():
                     shutil.copy2(src, target / name)
-            if summary:
-                (target / "meta.json").write_text(json.dumps({"date": raid_day, "summary": summary}, indent=2), encoding="utf-8")
+            if title or summary:
+                (target / "meta.json").write_text(
+                    json.dumps({"date": raid_day, "title": title, "summary": summary}, indent=2), encoding="utf-8"
+                )
             (wt / "index.html").write_text(build_index(wt), encoding="utf-8")
             git("add", "-A", cwd=wt)
             status = subprocess.check_output(["git", "-C", str(wt), "status", "--porcelain"], text=True).strip()
