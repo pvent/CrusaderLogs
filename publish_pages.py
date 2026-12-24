@@ -40,9 +40,9 @@ INDEX_STYLE = """
 :root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#111318;color:#d5dae1;font:15px/1.5 "Segoe UI",system-ui,sans-serif}
 main{max-width:760px;margin:0 auto;padding:40px 20px 80px}h1{font-size:26px;margin:0 0 6px;color:#fff}
 .muted{color:#8b95a3}ul{list-style:none;padding:0;margin:24px 0 0;display:grid;gap:12px}
-li{background:#171a21;border:1px solid #232833;border-radius:10px;padding:16px 20px;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
-.date{font-size:18px;font-weight:600;color:#fff}.meta{color:#8b95a3;font-size:13px;margin-top:2px}
-.links{display:flex;gap:14px;flex-wrap:wrap}a{color:#6cb8f0;text-decoration:none;font-weight:500}a:hover{text-decoration:underline}
+li a{background:#171a21;border:1px solid #232833;border-radius:10px;padding:16px 20px;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;text-decoration:none;color:inherit;transition:border-color .15s}
+li a:hover{border-color:#6cb8f0}.date{font-size:18px;font-weight:600;color:#fff}.meta{color:#8b95a3;font-size:13px;margin-top:2px}
+.go{color:#6cb8f0;font-weight:500;white-space:nowrap}
 """
 
 
@@ -50,14 +50,7 @@ def build_index(root: Path) -> str:
     """Build root index.html listing all YYYY-MM-DD raid folders newest-first."""
     entries = []
     for folder in sorted((p for p in root.iterdir() if p.is_dir() and DATE_DIR_RE.match(p.name)), reverse=True):
-        links = []
-        if (folder / "report.html").is_file():
-            links.append(f'<a href="{folder.name}/report.html">Raid report</a>')
-        if (folder / "awards.html").is_file():
-            links.append(f'<a href="{folder.name}/awards.html">Raid awards</a>')
-        if (folder / "awards.png").is_file():
-            links.append(f'<a href="{folder.name}/awards.png">Awards image</a>')
-        if not links:
+        if not any((folder / name).is_file() for name in ("index.html", "report.html", "awards.html")):
             continue
         title, summary = "", ""
         meta_path = folder / "meta.json"
@@ -72,14 +65,53 @@ def build_index(root: Path) -> str:
         sub_parts = ([folder.name] if title else []) + ([summary] if summary else [])
         meta_html = f'<div class="meta">{html.escape(" · ".join(sub_parts))}</div>' if sub_parts else ""
         entries.append(
-            f'<li><div><div class="date">{html.escape(heading)}</div>{meta_html}</div>'
-            f'<div class="links">{"".join(links)}</div></li>'
+            f'<li><a href="{folder.name}/"><div><div class="date">{html.escape(heading)}</div>{meta_html}</div>'
+            f'<span class="go">View raid &rarr;</span></a></li>'
         )
     body = f"<ul>{''.join(entries)}</ul>" if entries else '<p class="muted">No raids published yet.</p>'
     return (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
         f"<title>CrusaderLogs — Raid Reports</title><style>{INDEX_STYLE}</style></head>"
         f"<body><main><h1>CrusaderLogs</h1><div class='muted'>Raid reports and awards</div>{body}</main></body></html>"
+    )
+
+
+RAID_SHELL_STYLE = """
+:root{color-scheme:dark}*{box-sizing:border-box}html,body{margin:0;height:100%;background:#111318;color:#d5dae1;font:14px/1.4 "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column}
+header{background:#171a21;border-bottom:1px solid #232833;padding:10px 18px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.left{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}.back{color:#8b95a3;text-decoration:none;font-size:13px}.back:hover{color:#fff}
+.title{font-size:16px;font-weight:600;color:#fff}.sub{color:#8b95a3;font-size:13px}
+nav{display:flex;gap:8px;align-items:center}button,nav a{background:#232833;color:#d5dae1;border:1px solid #303746;border-radius:6px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer;text-decoration:none}
+button.active{background:#6cb8f0;color:#111318;border-color:#6cb8f0;font-weight:600}button:hover:not(.active),nav a:hover{border-color:#6cb8f0;color:#fff}
+iframe{flex:1;width:100%;border:0;background:#111318}
+"""
+
+
+def build_raid_page(raid_day: str, title: str, summary: str, has_report: bool, has_awards: bool, has_png: bool) -> str:
+    """Single shareable container page (<raid_day>/) switching between Report, Awards, and PNG."""
+    heading = title or raid_day
+    sub = " · ".join(p for p in (raid_day if title else "", summary) if p)
+    default_tab = "report" if has_report else "awards"
+    tabs = []
+    if has_report:
+        tabs.append('<button id="btn-report" onclick="show('report')">Raid report</button>')
+    if has_awards:
+        tabs.append('<button id="btn-awards" onclick="show('awards')">Raid awards</button>')
+    if has_png:
+        tabs.append('<a href="awards.png" target="_blank" rel="noopener">Awards PNG</a>')
+    return (
+        f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
+        f"<title>{html.escape(heading)} — CrusaderLogs</title><style>{RAID_SHELL_STYLE}</style></head><body>"
+        f"<header><div class='left'><a class='back' href='../'>&larr; All raids</a>"
+        f"<span class='title'>{html.escape(heading)}</span>"
+        f"{f'<span class="sub">{html.escape(sub)}</span>' if sub else ''}</div>"
+        f"<nav>{''.join(tabs)}</nav></header>"
+        f"<iframe id='view' src='{default_tab}.html'></iframe>"
+        f"<script>function show(t){{var f=document.getElementById('view');if(!document.getElementById('btn-'+t))return;"
+        f"f.src=t+'.html';location.hash=t;['report','awards'].forEach(function(k){{var b=document.getElementById('btn-'+k);"
+        f"if(b)b.classList.toggle('active',k===t);}});}}"
+        f"var init=location.hash.replace('#','');show(init==='awards'||init==='report'?init:'{default_tab}');</script>"
+        f"</body></html>"
     )
 
 
@@ -129,6 +161,13 @@ def publish_to_pages(
                 (target / "meta.json").write_text(
                     json.dumps({"date": raid_day, "title": title, "summary": summary}, indent=2), encoding="utf-8"
                 )
+            (target / "index.html").write_text(
+                build_raid_page(
+                    raid_day, title, summary,
+                    (target / "report.html").is_file(), (target / "awards.html").is_file(), (target / "awards.png").is_file(),
+                ),
+                encoding="utf-8",
+            )
             (wt / "index.html").write_text(build_index(wt), encoding="utf-8")
             git("add", "-A", cwd=wt)
             status = subprocess.check_output(["git", "-C", str(wt), "status", "--porcelain"], text=True).strip()
@@ -140,4 +179,4 @@ def publish_to_pages(
         finally:
             subprocess.run(["git", "-C", str(repo_dir), "worktree", "remove", "--force", str(wt)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-    return f"{base}/{raid_day}/report.html"
+    return f"{base}/{raid_day}/"
