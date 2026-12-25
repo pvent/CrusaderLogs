@@ -99,12 +99,13 @@ def build_raid_page(raid_day: str, title: str, summary: str, has_report: bool, h
         tabs.append("""<button id="btn-awards" onclick="show('awards')">Raid awards</button>""")
     if has_png:
         tabs.append('<a href="awards.png" target="_blank" rel="noopener">Awards PNG</a>')
+    sub_html = f'<span class="sub">{html.escape(sub)}</span>' if sub else ""
     return (
         f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
         f"<title>{html.escape(heading)} — CrusaderLogs</title><style>{RAID_SHELL_STYLE}</style></head><body>"
         f"<header><div class='left'><a class='back' href='../'>&larr; All raids</a>"
         f"<span class='title'>{html.escape(heading)}</span>"
-        f"{f'<span class="sub">{html.escape(sub)}</span>' if sub else ''}</div>"
+        f"{sub_html}</div>"
         f"<nav>{''.join(tabs)}</nav></header>"
         f"<iframe id='view' src='{default_tab}.html'></iframe>"
         f"<script>function show(t){{var f=document.getElementById('view');if(!document.getElementById('btn-'+t))return;"
