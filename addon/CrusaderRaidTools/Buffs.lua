@@ -138,7 +138,17 @@ local function create()
     close:SetHeight(14)
     close:SetPoint("RIGHT", -2, 0)
     ns.MakeMovable(list, bar, "buffs")
-    ns.RestorePosition(list, "buffs", "CENTER", -320, 0)
+    ns.RestorePosition(list, "buffs", "TOPLEFT", 200, -180)
+    -- Convert any older non-TOP saved anchor so the header stays put as rows come and go.
+    local saved = ns.db.pos.buffs
+    if saved and saved[1] and not saved[1]:find("^TOP") then
+        local left, top = list:GetLeft(), list:GetTop()
+        if left and top then
+            list:ClearAllPoints()
+            list:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+            ns.db.pos.buffs = { "TOPLEFT", "BOTTOMLEFT", left, top }
+        end
+    end
     nextButton = secureButton("CrusaderRaidToolsBuffNext", 26)
     nextButton:SetPoint("TOPLEFT", 2, -20)
     nextButton.bg:SetVertexColor(0.14, 0.3, 0.42, 0.95)

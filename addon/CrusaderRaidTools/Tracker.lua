@@ -72,8 +72,15 @@ function ns.MakeMovable(frame, handle, key, locked)
     end)
     handle:SetScript("OnDragStop", function()
         frame:StopMovingOrSizing()
-        local point, _, rel, x, y = frame:GetPoint(1)
-        ns.db.pos[key] = { point, rel, x, y }
+        local left, top = frame:GetLeft(), frame:GetTop()
+        if left and top then
+            frame:ClearAllPoints()
+            frame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+            ns.db.pos[key] = { "TOPLEFT", "BOTTOMLEFT", left, top }
+        else
+            local point, _, rel, x, y = frame:GetPoint(1)
+            ns.db.pos[key] = { point, rel, x, y }
+        end
     end)
 end
 
