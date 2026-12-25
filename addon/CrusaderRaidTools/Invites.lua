@@ -1,10 +1,12 @@
--- Raid invites by keyword or guild rank, and automatic assist by guild rank.
+-- Raid invites by keyword, guild rank or name list, and automatic assist by guild rank.
 local _, ns = ...
 
-local INVITE_LEVEL, GIVE_UP, CONFIRM = 70, 120, 10
+local INVITE_LEVEL, GIVE_UP, LIST_WAIT, CONFIRM = 70, 120, 600, 10
 
-local guild = {}        -- [short name] = { rank, level, online }
-local queue = {}        -- { name, t }
+local guild = {}        -- [short name] = { name, rank, level, online }
+local guildLower = {}   -- the same by lower-case name
+local queue = {}        -- { name, t, wait }
+local answers = {}      -- [name] = why an invite did not work
 local invited = {}      -- [name] = time of the last invite
 local promoted = {}     -- once per raid, so taking assist away by hand stays that way
 local askedRoster = -100
@@ -28,11 +30,15 @@ end
 
 local function readRoster()
     wipe(guild)
+    wipe(guildLower)
     if not IsInGuild() then return end
     for i = 1, (GetNumGuildMembers()) or 0 do
         local name, _, rank, level, _, _, _, _, online = GetGuildRosterInfo(i)
         name = ns.ShortName(name)
-        if name then guild[name] = { rank = rank, level = level, online = online } end
+        if name then
+            guild[name] = { name = name, rank = rank, level = level, online = online }
+            guildLower[name:lower()] = guild[name]
+        end
     end
 end
 
@@ -57,15 +63,15 @@ local function inGroup(name)
     return false
 end
 
-local function enqueue(name)
+local function enqueue(name, wait)
     if inGroup(name) then return end
     for _, q in ipairs(queue) do if q.name == name then return end end
-    queue[#queue + 1] = { name = name, t = GetTime() }
+    queue[#queue + 1] = { name = name, t = GetTime(), wait = wait or GIVE_UP }
 end
 
 -- One invite per second. A party holds five, so invites wait until it became a raid.
 local function pump()
-    while queue[1] and (GetTime() - queue[1].t > GIVE_UP or inGroup(queue[1].name)) do table.remove(queue, 1) end
+    while queue[1] and (GetTime() - queue[1].t > queue[1].wait or inGroup(queue[1].name)) do table.remove(queue, 1) end
     if not queue[1] or not canInvite() then return end
     local size = grouped() and GetNumGroupMembers() or 1
     if IsInRaid() then
@@ -79,8 +85,42 @@ local function pump()
         if size + open >= 5 then return end
     end
     local q = table.remove(queue, 1)
-    invited[q.name] = GetTime()
+    invited[q.name], answers[q.name] = GetTime(), nil
     invite(q.name)
+end
+
+-- "%s is already in a group." and similar, in the language of the client.
+local REPLIES = {}
+for global, text in pairs({ ERR_BAD_PLAYER_NAME_S = "not found", ERR_ALREADY_IN_GROUP_S = "in another group", ERR_DECLINE_GROUP_S = "declined" }) do
+    if _G[global] then
+        local pattern = _G[global]:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%%s", "(.+)")
+        REPLIES["^" .. pattern .. "$"] = text
+    end
+end
+
+local function onSystem(text)
+    for pattern, answer in pairs(REPLIES) do
+        local name = ns.ShortName(text:match(pattern))
+        if name and invited[name] then invited[name], answers[name] = nil, answer return end
+    end
+end
+
+---------------------------------------------------------------- used by the signup import
+
+ns.CanInvite, ns.InGroup, ns.RequestRoster, ns.ReadRoster = canInvite, inGroup, requestRoster, readRoster
+
+function ns.GuildMember(name) return guildLower[name:lower()] end
+
+function ns.InviteState(name)
+    for _, q in ipairs(queue) do if q.name == name then return "waiting" end end
+    return answers[name] or invited[name] and GetTime() - invited[name] < 60 and "invited" or nil
+end
+
+function ns.QueueInvites(names)
+    for _, name in ipairs(names) do
+        answers[name] = nil
+        enqueue(name, LIST_WAIT)
+    end
 end
 
 ---------------------------------------------------------------- keyword
@@ -102,6 +142,7 @@ function ns.SetInviteWords(words)
         return
     end
     ns.set.inviteWords = words:lower()
+    ns.RefreshOptions()
     ns.Say("Invite words are now: " .. ns.set.inviteWords)
 end
 
@@ -146,8 +187,22 @@ local function promote()
     end
 end
 
-ns.On("CHAT_MSG_WHISPER", onKeyword)
-ns.On("CHAT_MSG_GUILD", onKeyword)
+for event, key in pairs({ CHAT_MSG_WHISPER = "inviteWhisper", CHAT_MSG_GUILD = "inviteGuild", CHAT_MSG_OFFICER = "inviteOfficer",
+    CHAT_MSG_SAY = "inviteSay", CHAT_MSG_YELL = "inviteSay" }) do
+    ns.On(event, function(text, author)
+        if ns.set[key] then onKeyword(text, author) end
+    end)
+end
+-- Zone channels are called "Trade - Shattrath City"; "trade" is enough to pick them.
+ns.On("CHAT_MSG_CHANNEL", function(text, author, _, channel, _, _, _, _, base)
+    if ns.set.inviteChannels == "" then return end
+    base = (base and base ~= "" and base or channel or ""):gsub("^%d+%.%s*", ""):lower()
+    for wanted in ns.set.inviteChannels:lower():gmatch("[^,]+") do
+        wanted = wanted:match("^%s*(.-)%s*$")
+        if wanted == base or wanted == base:match("^(.-) %- ") then onKeyword(text, author) return end
+    end
+end)
+ns.On("CHAT_MSG_SYSTEM", onSystem)
 ns.On("GUILD_ROSTER_UPDATE", readRoster)
 ns.On("PLAYER_ENTERING_WORLD", requestRoster)
 ns.Every(function()

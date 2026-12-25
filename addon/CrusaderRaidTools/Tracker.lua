@@ -62,7 +62,30 @@ function ns.TextButton(parent, label, width, onClick)
     return b
 end
 
-function ns.MakeMovable(frame, handle, key, locked)
+function ns.EditBox(parent, width, height)
+    local e = CreateFrame("EditBox", nil, parent)
+    e:SetSize(width, height or 20)
+    e:SetFont(STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF", 12, "")
+    e:SetAutoFocus(false)
+    e:SetTextInsets(5, 5, 0, 0)
+    e.bg = ns.Fill(e, "BACKGROUND", 0.02, 0.03, 0.04, 1)
+    e.bg:SetAllPoints()
+    e:SetScript("OnEscapePressed", function() e:ClearFocus() end)
+    return e
+end
+
+-- Keeps one corner in place, so a window that changes height grows away from its header.
+function ns.PinCorner(frame, key, bottom)
+    local left, y = frame:GetLeft(), bottom and frame:GetBottom() or not bottom and frame:GetTop()
+    if not left or not y then return false end
+    local point = bottom and "BOTTOMLEFT" or "TOPLEFT"
+    frame:ClearAllPoints()
+    frame:SetPoint(point, UIParent, "BOTTOMLEFT", left, y)
+    ns.db.pos[key] = { point, "BOTTOMLEFT", left, y }
+    return true
+end
+
+function ns.MakeMovable(frame, handle, key, locked, growsUp)
     frame:SetMovable(true)
     frame:SetClampedToScreen(true)
     handle:EnableMouse(true)
@@ -72,12 +95,7 @@ function ns.MakeMovable(frame, handle, key, locked)
     end)
     handle:SetScript("OnDragStop", function()
         frame:StopMovingOrSizing()
-        local left, top = frame:GetLeft(), frame:GetTop()
-        if left and top then
-            frame:ClearAllPoints()
-            frame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
-            ns.db.pos[key] = { "TOPLEFT", "BOTTOMLEFT", left, top }
-        else
+        if not ns.PinCorner(frame, key, growsUp and growsUp()) then
             local point, _, rel, x, y = frame:GetPoint(1)
             ns.db.pos[key] = { point, rel, x, y }
         end
@@ -392,6 +410,9 @@ function ns.RefreshTracker()
     local edge = s.growUp and "BOTTOM" or "TOP"
     tracker.header:SetPoint(edge .. "LEFT")
     tracker.header:SetPoint(edge .. "RIGHT")
+    -- The header side stays in place. Before login the screen size is not final yet.
+    local pos = ns.db.pos.tracker
+    if IsLoggedIn() and (not pos or pos[1] ~= edge .. "LEFT") then ns.PinCorner(tracker, "tracker", s.growUp) end
 end
 
 function ns.CreateTracker()
@@ -414,7 +435,7 @@ function ns.CreateTracker()
     tracker.info:SetPoint("LEFT", 6, 0)
     tracker.info:SetPoint("RIGHT", ready, "LEFT", -4, 0)
     tracker.info:SetTextColor(0.7, 0.76, 0.82)
-    ns.MakeMovable(tracker, h, "tracker", function() return ns.set.locked end)
+    ns.MakeMovable(tracker, h, "tracker", function() return ns.set.locked end, function() return ns.set.growUp end)
     ns.RestorePosition(tracker, "tracker", "CENTER", 320, 0)
 end
 

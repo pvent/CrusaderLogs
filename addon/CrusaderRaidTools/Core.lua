@@ -60,7 +60,7 @@ end
 local function initDB()
     if type(CrusaderRaidToolsDB) ~= "table" then CrusaderRaidToolsDB = {} end
     local db = CrusaderRaidToolsDB
-    for _, field in ipairs({ "cds", "known", "log", "snapshots", "oils", "breaks", "blessFor", "unknownBuffs", "settings", "enabled", "order", "pos" }) do
+    for _, field in ipairs({ "cds", "known", "log", "snapshots", "oils", "breaks", "blessFor", "unknownBuffs", "signups", "aliases", "settings", "enabled", "order", "pos" }) do
         if type(db[field]) ~= "table" then db[field] = {} end
     end
     for k, v in pairs(ns.DEFAULTS) do
@@ -704,6 +704,7 @@ local commands = {
         if n == 0 then ns.Say("No unrecognised food, flask or elixir buffs so far.") end
     end,
     invite = function() ns.InviteGuild() end,
+    import = function() ns.ShowImport() end,
     words = function(arg) ns.SetInviteWords(arg) end,
     sync = function()
         requestSync()
@@ -737,7 +738,7 @@ local commands = {
         ReloadUI()
     end,
     help = function()
-        ns.Say("/crt - options | show | lock | test | check [raid] | buffs | cc | unknown | invite | words | log | history | sync | clear | reset")
+        ns.Say("/crt - options | show | lock | test | check [raid] | buffs | cc | unknown | invite | import | words | log | history | sync | clear | reset")
     end,
 }
 

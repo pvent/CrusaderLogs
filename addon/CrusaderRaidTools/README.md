@@ -22,6 +22,8 @@ the log parser does not need it.
 - **Crowd control breaks:** who broke a Polymorph, Shackle, Trap, Sap and so on, and with what (`/crt cc`).
   The server does not log this, so it is the last hit before the control ended; simultaneous hits show both names.
 - **Group tools (off by default):** invite on a keyword, invite the guild by rank, automatic assist by guild rank.
+  You choose where keywords count: whispers, guild, officer, say and yell, or any channel by name.
+- **Invite from Raid-Helper** signups, a comp, a CSV or a plain list of names (see below).
 - **Sync** between everyone who runs the addon, so late joiners get running cooldowns.
 - **Boss pull history** of who was missing consumables or buffs, with kill or wipe and the length.
 - **Unrecognised buffs:** at a boss pull, long buffs on players who seem to lack food or a flask are saved, so missing IDs can be added (`/crt unknown`).
@@ -40,9 +42,21 @@ the log parser does not need it.
 | `/crt cc` | Crowd control breaks |
 | `/crt unknown` | Buffs that may be unlisted food, flasks or elixirs |
 | `/crt invite` | Invite online guild members of the chosen rank (asks once more) |
+| `/crt import` | Invite from Raid-Helper or a list of names |
 | `/crt words inv invite` | Change the invite keywords |
 | `/crt sync` | Ask the group for cooldowns |
 | `/crt clear`, `/crt reset` | Clear tracked data, reset settings |
+
+## Invite from Raid-Helper
+
+1. `/crt import`, paste the link of the event or raid plan and press **Read**. Addons cannot open web pages, so
+   the link turns into the address of the event data.
+2. Copy that address into your browser, copy everything on the page and paste it back. Press **Read** again.
+3. Check the list. Bench, late, tentative and absent players start unticked. If a Discord name is not the character name,
+   click the character and type the right one; it is remembered for the next raid.
+4. Press **Invite**. You can press it again later for those who did not join.
+
+A CSV with a `name` column, or names separated by commas or lines, works too.
 
 ## Saved data
 

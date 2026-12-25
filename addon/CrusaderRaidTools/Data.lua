@@ -80,7 +80,9 @@ ns.DEFAULTS = {
     showUnknown = false, hideReady = false, hideOffline = false, readyFirst = true,
     readyText = "Ready", announceCasts = "off", readyCheck = true, autoCombatLog = true, showTargets = true, trackOils = true, onlyMine = false, minimap = true, minimapAngle = 210,
     buffList = true, ccBreaks = "self",
-    autoInvite = false, inviteWords = "inv invite", inviteGuildOnly = true, inviteRank = 3, autoAssist = false, assistRank = 1,
+    autoInvite = false, inviteWords = "inv invite",
+    inviteWhisper = true, inviteGuild = true, inviteOfficer = false, inviteSay = false, inviteChannels = "",
+    inviteGuildOnly = true, inviteRank = 3, autoAssist = false, assistRank = 1,
 }
 
 ns.FONTS = {

@@ -208,25 +208,54 @@ local function behaviourPage(p)
     end)
 end
 
+-- Text field that saves when you press Enter or click elsewhere. set returns nothing.
+local function field(parent, x, y, label, get, set)
+    local text = ns.Text(parent, 11)
+    text:SetPoint("TOPLEFT", x, y)
+    text:SetTextColor(0.7, 0.76, 0.82)
+    text:SetText(label)
+    local e = ns.EditBox(parent, 200)
+    e:SetPoint("TOPLEFT", x, y - 14)
+    e:SetScript("OnEnterPressed", function() e:ClearFocus() end)
+    e:SetScript("OnEscapePressed", function() e:SetText(get()) e:ClearFocus() end)
+    e:SetScript("OnEditFocusLost", function()
+        local value = e:GetText():match("^%s*(.-)%s*$")
+        if value ~= get() then set(value) end
+        e:SetText(get())
+    end)
+    onRefresh(function() e:SetText(get()) end)
+end
+
 local function groupPage(p)
     toggle(p, 0, 0, "Auto-invite on keyword", "autoInvite")
     toggle(p, 225, 0, "Only guild members", "inviteGuildOnly")
-    toggle(p, 0, -34, "Auto-assist by guild rank", "autoAssist")
-    picker(p, 225, -30, "Assist for", "assistRank", ns.GuildRanks)
-    picker(p, 225, -80, "Guild invite for", "inviteRank", ns.GuildRanks)
-    local button = ns.TextButton(p, "Invite guild now", 130, function() ns.InviteGuild() end)
-    button:SetPoint("TOPLEFT", 0, -94)
+    local heading = ns.Text(p, 11)
+    heading:SetPoint("TOPLEFT", 0, -30)
+    heading:SetTextColor(0.7, 0.76, 0.82)
+    heading:SetText("Look for keywords in")
+    toggle(p, 0, -46, "Whispers", "inviteWhisper")
+    toggle(p, 225, -46, "Guild chat", "inviteGuild")
+    toggle(p, 0, -68, "Officer chat", "inviteOfficer")
+    toggle(p, 225, -68, "Say and yell", "inviteSay")
+    field(p, 0, -96, "Other channels, separated by commas", function() return ns.set.inviteChannels end,
+        function(v) ns.set.inviteChannels = v end)
+    field(p, 225, -96, "Keywords, separated by spaces", function() return ns.set.inviteWords end,
+        function(v) if v ~= "" then ns.set.inviteWords = v:lower() end end)
+
+    picker(p, 0, -146, "Guild invite for", "inviteRank", ns.GuildRanks)
+    ns.TextButton(p, "Invite guild now", 130, function() ns.InviteGuild() end):SetPoint("TOPLEFT", 225, -160)
+    toggle(p, 0, -204, "Auto-assist by guild rank", "autoAssist")
+    picker(p, 225, -194, "Assist for", "assistRank", ns.GuildRanks)
+    ns.TextButton(p, "Invite from Raid-Helper or a list", 200, function() ns.ShowImport() end):SetPoint("TOPLEFT", 0, -242)
 
     local info = ns.Text(p, 11)
-    info:SetPoint("TOPLEFT", 0, -140)
+    info:SetPoint("TOPLEFT", 0, -278)
     info:SetWidth(430)
     info:SetWordWrap(true)
     info:SetTextColor(0.6, 0.66, 0.72)
-    onRefresh(function()
-        info:SetText("Keywords, in a whisper or guild chat: |cffffffff" .. ns.set.inviteWords .. "|r (change with /crt words)\n\n"
-            .. "Inviting needs leader or assistant. The party becomes a raid when it gets too big. "
-            .. "Assist needs you as leader and is given once per raid, so you can take it away again.")
-    end)
+    info:SetText("The message has to be exactly one of the keywords. For a zone channel the first word is enough, such as trade.\n\n"
+        .. "Inviting needs leader or assistant. The party becomes a raid when it gets too big. "
+        .. "Assist needs you as leader and is given once per raid, so you can take it away again.")
 end
 
 ---------------------------------------------------------------- window
