@@ -26,7 +26,7 @@ Combat log post-processor for custom **TBC Classic 2.5.3** server logs (`WoWComb
 
 4. **Raid Report**
    - Writes `*.report.html`: open it in any browser. It needs no addon. Turn it off with `--no-report`.
-   - Contains what Warcraft Logs does not show in one place: length, first death and time lost between bosses; a recap of the last 8 seconds before every death; big cooldowns per fight with their target, and which were ready but unused on a wipe; who broke crowd control; potions, healthstones, runes and drums per player.
+   - Contains what Warcraft Logs does not show in one place: length, first death and time lost between bosses; a recap of the last 8 seconds before every death; big cooldowns per fight with their target, and which were ready but unused on a wipe; who broke crowd control; potions, healthstones, runes and drums per player; click a player to see the exact items and when they were used.
    - With companion data the recaps also show health, and wipes show how much health the boss had left.
    - Also writes a fun one-page summary for sharing: `*.awards.html`, and `*.awards.png` if Edge or Chrome is installed. Top damage and healing, odd deaths, falling damage, sheep breakers and similar. Turn it off with `--no-awards`.
 
@@ -105,6 +105,31 @@ Logs\Raid 2026-12-23\
 
 The day is that of the first boss, so a raid past midnight stays in one folder. Several logs from one day share it.
 
+### Adding the Warcraft Logs Link
+
+The link only exists after the upload, so add it afterwards. This does not parse the log again:
+
+```powershell
+# Newest published raid
+python clean_tbc_logs.py --wcl "https://classic.warcraftlogs.com/reports/<code>"
+
+# An older one
+python clean_tbc_logs.py --raid-day 2026-12-23 --wcl "https://classic.warcraftlogs.com/reports/<code>"
+```
+
+The raid page gets a **Warcraft Logs** button. Publishing the same raid again keeps it.
+
+### How Awards Are Picked
+
+The page is one grid with full rows of three, in this order:
+
+- **Top three** in damage, healing and damage taken, then two rows of steady numbers that stay the same every raid.
+- **Goofy awards**: two rows picked from the whole night.
+- **Boss moments**: one row about single fights, such as a chain of deaths or a long stretch without an Innervate.
+
+Goofy awards and boss moments are ranked by how far each result is above a normal night (`TYPICAL` in `raid_awards.py`).
+Those shown in the previous two published raids count for less, so they rotate. A row that cannot be filled is left out.
+
 ### Key CLI Flags
 | Flag | Default | Description |
 |---|---|---|
@@ -119,6 +144,8 @@ The day is that of the first boss, so a raid past midnight stays in one folder. 
 | `--no-awards` | `False` | Do not write the raid awards page and picture |
 | `--no-publish` | `False` | Do not publish report and awards to the GitHub Pages branch (`pages`) |
 | `--pages-branch` | `pages` | Branch used by `--publish` |
+| `--wcl <url>` | `None` | Add a Warcraft Logs link to a published raid and exit |
+| `--raid-day <date>` | *(newest)* | With `--wcl`: which published raid gets the link |
 | `--no-absorb-reconstruction` | `False` | Do not credit shields to their caster |
 | `--no-overheal-reconstruction` | `False` | Disable HP-deficit overhealing calculation |
 | `--no-self-damage-heuristics` | `False` | Disable Life Tap / SW:D / Bloodrage HP-cost heuristics |

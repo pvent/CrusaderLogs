@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import subprocess
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -2015,6 +2016,9 @@ def main() -> int:
                          help="Publish report and awards to the GitHub Pages branch (default: on; use --no-publish to skip)")
     parser.add_argument("--pages-branch", default="pages",
                          help="GitHub Pages branch name used by --publish (default: pages)")
+    parser.add_argument("--wcl", metavar="URL",
+                         help="Add this Warcraft Logs report link to a published raid (the newest one) and exit, without parsing a log")
+    parser.add_argument("--raid-day", metavar="YYYY-MM-DD", help="With --wcl: the published raid that gets the link")
     parser.add_argument("--no-absorb-reconstruction", action="store_true",
                          help="Do not add SPELL_ABSORBED lines that credit shields to their caster")
     parser.add_argument("--no-self-damage-heuristics", action="store_true",
@@ -2040,6 +2044,20 @@ def main() -> int:
     if args.write_default_definitions:
         args.write_default_definitions.write_text(json.dumps(load_definitions(None), indent=2), encoding="utf-8")
         print(f"Wrote definitions: {args.write_default_definitions}")
+        return 0
+
+    if args.raid_day and not args.wcl:
+        parser.error("--raid-day only works together with --wcl")
+    if args.wcl:
+        from publish_pages import clean_wcl_url, publish_to_pages
+        try:
+            link = clean_wcl_url(args.wcl)
+            page = publish_to_pages(Path(__file__).resolve().parent, args.raid_day, {}, branch=args.pages_branch, wcl=link)
+        except ValueError as exc:
+            parser.error(str(exc))
+        except subprocess.CalledProcessError as exc:
+            parser.error(f"Could not update '{args.pages_branch}': {(exc.stderr or str(exc)).strip()}")
+        print(f"Added {link}\nPublished: {page}")
         return 0
 
     if args.group_size is not None and args.group_size < 1:
@@ -2153,7 +2171,8 @@ def main() -> int:
     awards_picture = None
     published_url = None
     player_classes = {info["name"]: info["class"] for info in diagnostics["inferred_player_classes"].values()}
-    from publish_pages import publish_to_pages, raid_label
+    from publish_pages import publish_to_pages, raid_label, recent_award_titles
+    day_label = f"{resolved_day:%Y-%m-%d}" if resolved_day else output_path.stem
     raid_title = raid_label(encounters)
     date_label = f"{raid_start.day} {raid_start:%B}" if raid_start else resolved_input.name
     page_title = f"{raid_title} — {date_label}" if raid_title else date_label
@@ -2166,12 +2185,12 @@ def main() -> int:
             from raid_awards import write_awards
             awards_picture = write_awards(
                 awards_path, events, report_data, player_classes, page_title, DAMAGE_AMOUNT_FIELD_INDEX,
+                recent=recent_award_titles(Path(__file__).resolve().parent, day_label, args.pages_branch),
             )
     publish_error = None
     if args.publish and (not args.no_report or args.awards):
         kills = sum(e.completed for e in encounters)
         wipes = sum(e.status == "wipe" for e in encounters)
-        day_label = f"{resolved_day:%Y-%m-%d}" if resolved_day else output_path.stem
         try:
             published_url = publish_to_pages(
                 Path(__file__).resolve().parent,
@@ -2295,6 +2314,7 @@ def main() -> int:
         print(f"Raid awards picture: {awards_picture or 'not made, needs Edge or Chrome'}")
     if published_url:
         print(f"Published: {published_url}")
+        print(f"After uploading to Warcraft Logs, add the link with: python clean_tbc_logs.py --raid-day {day_label} --wcl <report link>")
     elif publish_error:
         print(f"WARNING: could not publish to '{args.pages_branch}': {publish_error}")
     if diagnostics["malformed_lines"]:

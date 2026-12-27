@@ -15,6 +15,44 @@ from pathlib import Path
 from typing import Any, Optional
 
 DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+WCL_RE = re.compile(r"^(?:https?://)?((?:[a-z0-9-]+\.)?warcraftlogs\.com)/(?:[a-z]{2}/)?reports/((?:a:)?[A-Za-z0-9]+)(?:[/?#].*)?$")
+AWARD_TITLE_RE = re.compile(r"<section class='card'><h2>(.*?)</h2>")
+
+
+def clean_wcl_url(url: str) -> str:
+    """The plain report address, without the fight or player that happened to be open."""
+    match = WCL_RE.match(url.strip())
+    if not match:
+        raise ValueError(f"Not a Warcraft Logs report link: {url} (expected https://...warcraftlogs.com/reports/<code>)")
+    return f"https://{match.group(1)}/reports/{match.group(2)}"
+
+
+def read_meta(folder: Path) -> dict[str, Any]:
+    try:
+        meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def recent_award_titles(repo_dir: Path, raid_day: str, branch: str = "pages", raids: int = 2) -> list[set[str]]:
+    """Award titles on the pages published before raid_day, newest first. Empty when nothing is available."""
+    def read(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo_dir), *args], check=True, capture_output=True).stdout.decode("utf-8")
+
+    try:
+        days = [d for d in read("ls-tree", "-d", "--name-only", f"origin/{branch}").split() if DATE_DIR_RE.match(d) and d < raid_day]
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    found = []
+    for day in sorted(days, reverse=True)[:raids]:
+        try:
+            page = read("show", f"origin/{branch}:{day}/awards.html")
+        except subprocess.CalledProcessError:
+            page = ""
+        found.append({html.unescape(title) for title in AWARD_TITLE_RE.findall(page)})
+    return found
+
 
 INSTANCE_NAMES: dict[int, str] = {
     532: "Karazhan",
@@ -52,15 +90,8 @@ def build_index(root: Path) -> str:
     for folder in sorted((p for p in root.iterdir() if p.is_dir() and DATE_DIR_RE.match(p.name)), reverse=True):
         if not any((folder / name).is_file() for name in ("index.html", "report.html", "awards.html")):
             continue
-        title, summary = "", ""
-        meta_path = folder / "meta.json"
-        if meta_path.is_file():
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                title = str(meta.get("title", "")).strip()
-                summary = str(meta.get("summary", "")).strip()
-            except (OSError, ValueError):
-                pass
+        meta = read_meta(folder)
+        title, summary = str(meta.get("title", "")).strip(), str(meta.get("summary", "")).strip()
         heading = title or folder.name
         sub_parts = ([folder.name] if title else []) + ([summary] if summary else [])
         meta_html = f'<div class="meta">{html.escape(" · ".join(sub_parts))}</div>' if sub_parts else ""
@@ -87,7 +118,7 @@ iframe{flex:1;width:100%;border:0;background:#111318}
 """
 
 
-def build_raid_page(raid_day: str, title: str, summary: str, has_report: bool, has_awards: bool, has_png: bool) -> str:
+def build_raid_page(raid_day: str, title: str, summary: str, has_report: bool, has_awards: bool, has_png: bool, wcl: str = "") -> str:
     """Single shareable container page (<raid_day>/) switching between Report, Awards, and PNG."""
     heading = title or raid_day
     sub = " · ".join(p for p in (raid_day if title else "", summary) if p)
@@ -99,6 +130,8 @@ def build_raid_page(raid_day: str, title: str, summary: str, has_report: bool, h
         tabs.append("""<button id="btn-awards" onclick="show('awards')">Raid awards</button>""")
     if has_png:
         tabs.append('<a href="awards.png" target="_blank" rel="noopener">Awards PNG</a>')
+    if wcl:
+        tabs.append(f'<a href="{html.escape(wcl)}" target="_blank" rel="noopener">Warcraft Logs</a>')
     sub_html = f'<span class="sub">{html.escape(sub)}</span>' if sub else ""
     return (
         f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
@@ -137,14 +170,19 @@ def site_base_url(worktree: Path, repo_dir: Path) -> str:
 
 def publish_to_pages(
     repo_dir: Path,
-    raid_day: str,
+    raid_day: Optional[str],
     files: dict[str, Optional[Path]],
     title: str = "",
     summary: str = "",
     branch: str = "pages",
     push: bool = True,
+    wcl: str = "",
 ) -> str:
-    """Copy report/awards into <raid_day>/ on the Pages branch, rebuild index.html, commit and push."""
+    """Copy report/awards into <raid_day>/ on the Pages branch, rebuild index.html, commit and push.
+
+    Without files it only updates a raid that is already published, by default the newest one.
+    A Warcraft Logs link added earlier stays when the raid is published again.
+    """
     def git(*args: str, cwd: Path = repo_dir) -> None:
         subprocess.run(["git", "-C", str(cwd), *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 
@@ -153,19 +191,29 @@ def publish_to_pages(
         wt = Path(tmp) / "pages"
         try:
             git("worktree", "add", "--force", "-B", branch, str(wt), f"origin/{branch}")
+            if not files:
+                published = sorted(p.name for p in wt.iterdir() if p.is_dir() and DATE_DIR_RE.match(p.name))
+                if not published or raid_day not in (None, *published):
+                    raise ValueError(f"No published raid for {raid_day or 'any day'}. Published: {', '.join(published) or 'none'}")
+                raid_day = raid_day or published[-1]
             target = wt / raid_day
             target.mkdir(parents=True, exist_ok=True)
             for name, src in files.items():
                 if src is not None and src.is_file():
                     shutil.copy2(src, target / name)
+            meta = read_meta(target)
             if title or summary:
-                (target / "meta.json").write_text(
-                    json.dumps({"date": raid_day, "title": title, "summary": summary}, indent=2), encoding="utf-8"
-                )
+                meta.update(title=title, summary=summary)
+            if wcl:
+                meta["wcl"] = wcl
+            if meta:
+                meta["date"] = raid_day
+                (target / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
             (target / "index.html").write_text(
                 build_raid_page(
-                    raid_day, title, summary,
+                    raid_day, str(meta.get("title", "")), str(meta.get("summary", "")),
                     (target / "report.html").is_file(), (target / "awards.html").is_file(), (target / "awards.png").is_file(),
+                    str(meta.get("wcl", "")),
                 ),
                 encoding="utf-8",
             )
@@ -173,7 +221,7 @@ def publish_to_pages(
             git("add", "-A", cwd=wt)
             status = subprocess.check_output(["git", "-C", str(wt), "status", "--porcelain"], text=True).strip()
             if status:
-                git("commit", "-m", f"Publish raid report for {raid_day}", cwd=wt)
+                git("commit", "-m", f"{'Publish raid report' if files else 'Add Warcraft Logs link'} for {raid_day}", cwd=wt)
                 if push:
                     git("push", "origin", branch, cwd=wt)
             base = site_base_url(wt, repo_dir)

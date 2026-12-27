@@ -1,11 +1,14 @@
 import os
+import subprocess
 import tempfile
 import unittest
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from datetime import datetime
 
-from raid_awards import awards, build_page as awards_page, collect, odd_deaths
+from publish_pages import clean_wcl_url, publish_to_pages, recent_award_titles
+from raid_awards import awards, build_page as awards_page, collect, dry_spells, moments, odd_deaths, pick_cards
 from raid_report import analyse, write_report
 from clean_tbc_logs import (
     ACL_EVENT_BASE_INDEX,
@@ -523,8 +526,11 @@ class ReportedIssueTests(unittest.TestCase):
         self.assertEqual([(b["who"], b["after"]) for b in data["breaks"]], [(["Pala"], 7.0)])  # the mob that just died is no break
         self.assertEqual([(d["who"], d["killer"]["amount"], d["fight"]) for d in data["deaths"]], [("<Mage>", 9000, 0)])
         self.assertEqual(data["consumables"]["<Mage>"]["in boss fights"], 1)
+        self.assertEqual([(u["item"], u["fight"]) for u in data["used"]], [("Super Mana Potion", 0)])
         page = path.read_text(encoding="utf-8")
         self.assertIn("&lt;Mage&gt;", page)
+        self.assertIn("<b>1x</b> Super Mana Potion", page)
+        self.assertIn("""querySelectorAll('a[href^="#f"]').forEach""", page)  # one broken quote stops every button on the page
         self.assertNotIn("<Mage>", page)
 
     def test_raid_awards_count_presses_once_and_find_odd_deaths(self):
@@ -543,7 +549,7 @@ class ReportedIssueTests(unittest.TestCase):
         data = analyse(events, [], DAMAGE_AMOUNT_FIELD_INDEX, ACL_EVENT_BASE_INDEX)
         stats = collect(events, data, DAMAGE_AMOUNT_FIELD_INDEX)
         self.assertEqual(stats["c"]["taps"]["Ann"], 1)
-        self.assertEqual({t: (w, v) for t, w, v, _ in awards(data, stats)}, {
+        self.assertEqual({t: (w, v) for t, w, v, *_ in awards(data, stats)}, {
             "Biggest hit": ("Ann", "500"), "With friends like these": ("<Bob>", "3,000"),
             "Gravity tester": ("<Bob>", "4,000"), "Snowball sniper": ("<Bob>", "3"),
         })
@@ -552,6 +558,105 @@ class ReportedIssueTests(unittest.TestCase):
         self.assertIn("<Bob>'s Static Charge", odd["Ann"])
         page, _ = awards_page(data, stats, "test", {})
         self.assertNotIn("<Bob>", page)
+
+    def test_stray_innervates_need_enough_casts_and_pfent_in_the_raid(self):
+        ann, bob, pfent = ('Player-1-00000001,"Ann",0x514,0x0', 'Player-1-00000002,"Bob",0x514,0x0', 'Player-1-00000003,"Pfent",0x514,0x0')
+        nobody = "0000000000000000,nil,0x80000000,0x80000000"
+        acl = "0000000000000000,0000000000000000,0,0,0,0,0,-1,0,0,0,0.00,0.00,332,0.0000,0"
+
+        def card(stray, with_pfent=True):
+            casts = [(ann, bob)] * (stray - 3) + [(bob, ann)] * 2 + [(bob, nobody)] + ([(ann, pfent)] * 2 if with_pfent else [])
+            rows = [f"12/23 20:{6 * i % 60:02d}:{i:02d}.000  SPELL_CAST_SUCCESS,{who},{on},29166,\"Innervate\",0x8,{acl}\n"
+                    for i, (who, on) in enumerate(casts)]
+            rows = [row.replace(" 20:", f" {10 + 6 * i // 60}:", 1) for i, row in enumerate(rows)]
+            rows.insert(1, rows[0])  # logged twice, counted once
+            if with_pfent:
+                rows.append(f'12/23 13:00:00.000  SPELL_CAST_SUCCESS,{pfent},{nobody},1,"Shadowform",0x20,{acl}\n')
+            events, _ = self.parse("".join(rows))
+            data = analyse(events, [], DAMAGE_AMOUNT_FIELD_INDEX, ACL_EVENT_BASE_INDEX)
+            found = awards(data, collect(events, data, DAMAGE_AMOUNT_FIELD_INDEX))
+            return next((a[1:4] for a in found if a[0] == "Pfent was right there"), None)
+
+        self.assertEqual(card(10), (
+            "Pfent", "10", "Innervates went to others, 2 to Pfent. Main culprit: Ann (7)"))
+        self.assertIsNone(card(9))
+        self.assertIsNone(card(12, with_pfent=False))
+
+    def test_dry_spell_needs_time_and_others_and_skips_being_dead(self):
+        def spell(innervates, deaths=(), acted=(5, 100, 290, 390)):
+            data = {"fights": [{"name": "Boss", "start": 0, "end": 400}], "deaths": [{"who": "Pfent", "t": t} for t in deaths]}
+            found = dry_spells(data, {"acted": {"Pfent": list(acted)}, "innervates": [(t, "Ann", who) for t, who in innervates]})
+            return [(since, until, others) for since, until, _, others in found]
+
+        self.assertEqual(spell([(50, "Bob"), (60, "Ann")]), [(0, 400, 2)])
+        self.assertEqual(spell([(50, "Bob"), (60, "Ann"), (190, "Pfent")]), [(0, 190, 2)])
+        self.assertEqual(spell([(50, "Bob")]), [])
+        self.assertEqual(spell([(50, "Bob"), (60, "Ann"), (170, "Pfent"), (300, "Pfent")]), [])
+        self.assertEqual(spell([(150, "Bob"), (160, "Ann")], deaths=[120]), [])
+        self.assertEqual(spell([(50, "Bob"), (60, "Ann")], acted=()), [])
+
+    def test_boss_moments_find_the_story_of_a_fight(self):
+        def death(who, t, spell="Toxic Spores"):
+            return {"who": who, "t": t, "fight": 0, "killer": {"spell": spell, "source": "Vashj", "amount": 1}}
+        fights = [{"name": "Vashj", "start": 0, "end": 500, "kill": True, "boss_hp": None, "phase": 1},
+                  {"name": "Al'ar", "start": 600, "end": 800, "kill": False, "boss_hp": 4.0, "phase": 1},
+                  {"name": "Kael", "start": 900, "end": 1100, "kill": False, "boss_hp": 5.0, "phase": 1}]
+        data = {"fights": fights, "deaths": [death(n, t) for n, t in (("A", 369), ("B", 371), ("C", 372), ("D", 373), ("E", 450))],
+                "used": [{"t": t, "who": "Pfent", "kind": "Mana potion", "item": "Super Mana Potion", "fight": 0} for t in (100, 230, 360)]}
+        stats = {"acted": {"Pfent": [5, 400]}, "innervates": [(200, "X", "A"), (300, "Y", "B")],
+                 "fight_damage": {0: Counter(A=60, B=10, C=10, D=10, E=10)}, "busy": {"F": [1, 100, 101], "A": [300, 450]}}
+        found = {card[0]: card[1:4] for card, _ in moments(data, stats)}
+        self.assertEqual(found[ "Dry spell"], ("Pfent", "8:20", "without an Innervate on Vashj, living on 3 mana potions or runes. Others got 2"))
+        self.assertEqual(found["Domino effect"][:2], ("Vashj", "4 down"))
+        self.assertEqual(found["Murder weapon"][:2], ("Toxic Spores", "5 kills"))
+        self.assertEqual(found["One-man army"][:2], ("A", "60%"))
+        self.assertEqual(found["Panic drinking"][:2], ("Pfent", "3"))
+        self.assertEqual(found["Coffee break"][:2], ("F", "1:39"))  # A was dead during the longer gap
+        self.assertEqual(found["So close"][:2], ("Kael", "5%"))  # 4% in the first of Al'ar's two phases is not close
+
+    def test_cards_fill_whole_rows_and_rotate(self):
+        steady = [(t, "Ann", "1", "", 0.1) for t in ("Potion sommelier", "Biggest hit", "Floor inspector", "Most dispels")]
+        goofy = [(f"Goofy {i}", "Ann", "1", "", 1 + i / 10) for i in range(8)]
+        bosses = [(("Domino effect", "V", "", "", 2.0), "V"), (("Murder weapon", "V", "", "", 1.9), "V"), (("Coffee break", "A", "", "", 1.0), "K")]
+        titles = lambda *args: [card[0] for card in pick_cards(*args)]
+        first = titles(steady + goofy, bosses)
+        self.assertEqual(first[:3], ["Biggest hit", "Most dispels", "Potion sommelier"])  # the fourth would start a new row
+        self.assertEqual(first[3:9], [f"Goofy {i}" for i in (7, 6, 5, 4, 3, 2)])
+        self.assertEqual(first[9:], ["Domino effect", "Coffee break", "Murder weapon"])
+        second = titles(steady + goofy, bosses, [set(first[3:9])])
+        self.assertEqual(second[3:5], ["Goofy 1", "Goofy 7"])
+        self.assertIn("Goofy 0", second)
+        self.assertEqual(titles(goofy[:5], bosses[:2]), ["Goofy 4", "Goofy 3", "Goofy 2"])
+
+    def test_warcraft_logs_link_is_added_later_and_survives_publishing(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout.decode("utf-8")
+        repo, remote = self.dir / "repo", self.dir / "remote.git"
+        subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        git("config", "user.name", "t")
+        git("config", "user.email", "t@example.com")
+        git("remote", "add", "origin", str(remote))
+        git("commit", "-q", "--allow-empty", "-m", "start")
+        git("push", "-q", "origin", "HEAD:pages")
+        awards_file = self.dir / "a.html"
+        awards_file.write_text("<section class='card'><h2>Can&#x27;t touch this</h2></section>", encoding="utf-8")
+        for day in ("2026-12-23", "2026-12-25"):
+            publish_to_pages(repo, day, {"awards.html": awards_file}, title="Raid", summary="1 kills")
+        link = clean_wcl_url("https://classic.warcraftlogs.com/reports/AbC123?fight=3#type=healing")
+        self.assertEqual(link, "https://classic.warcraftlogs.com/reports/AbC123")
+        self.assertTrue(publish_to_pages(repo, None, {}, wcl=link).endswith("/2026-12-25/"))
+        publish_to_pages(repo, "2026-12-25", {"awards.html": awards_file}, title="Raid", summary="2 kills")
+        page = git("show", "origin/pages:2026-12-25/index.html")
+        self.assertIn(link, page)
+        self.assertIn("2 kills", page)
+        self.assertNotIn("warcraftlogs", git("show", "origin/pages:2026-12-23/index.html"))
+        self.assertEqual(recent_award_titles(repo, "2026-12-25"), [{"Can't touch this"}])
+        with self.assertRaises(ValueError):
+            publish_to_pages(repo, "2026-01-01", {}, wcl=link)
+        for bad in ("https://evil.example/reports/AbC123", "https://notwarcraftlogs.com/reports/a", "https://classic.warcraftlogs.com/guild/1"):
+            with self.assertRaises(ValueError):
+                clean_wcl_url(bad)
 
     def test_grounding_totem_summon_and_report_outcome(self):
         shaman = 'Player-1-00002CA0,"Opilka",0x514,0x0'

@@ -49,6 +49,17 @@ CONSUMABLES: dict[str, str] = {
     **dict.fromkeys(("35475", "35476", "35477", "35478"), "Drums"),
     **dict.fromkeys(("30486", "39965", "28726"), "Bomb or seed"),
 }
+# spell ID -> item. The log names the effect ("Restore Mana"), not the item.
+CONSUMABLE_ITEMS: dict[str, str] = {
+    "28499": "Super Mana Potion", "17531": "Major Mana Potion", "41617": "Cenarion Mana Salve", "41618": "Bottled Nethergon Energy",
+    "28495": "Super Healing Potion", "17534": "Major Healing Potion", "41619": "Cenarion Healing Salve", "41620": "Bottled Nethergon Vapor",
+    "28517": "Super Rejuvenation Potion", "45051": "Mad Alchemist's Potion",
+    "28507": "Haste Potion", "28508": "Destruction Potion", "28515": "Ironshield Potion", "28494": "Insane Strength Potion", "28506": "Heroic Potion",
+    "27235": "Master Healthstone", "27236": "Master Healthstone", "27237": "Master Healthstone",
+    "27869": "Dark Rune", "16666": "Demonic Rune",
+    "35475": "Drums of War", "35476": "Drums of Battle", "35477": "Drums of Speed", "35478": "Drums of Restoration",
+    "30486": "Super Sapper Charge", "39965": "Frost Grenade", "28726": "Nightmare Seed",
+}
 CONSUMABLE_COLUMNS = ["Mana potion", "Healing potion", "Combat potion", "Other potion", "Healthstone", "Rune", "Drums", "Bomb or seed"]
 SELF_FEIGN = "5384"
 AIR_TOTEMS = {
@@ -125,7 +136,7 @@ def analyse(events: list[Any], encounters: list[Any], amount_index: dict[str, in
     """Collect everything the report shows. All times are seconds since the first event."""
     timed = [e for e in events if e.timestamp is not None and e.fields]
     if not timed:
-        return {"fights": [], "breaks": [], "deaths": [], "consumables": {}, "uses": [], "groundings": [], "span": 0.0}
+        return {"fights": [], "breaks": [], "deaths": [], "consumables": {}, "used": [], "uses": [], "groundings": [], "span": 0.0}
     origin = timed[0].timestamp
 
     def at(moment: Any) -> float:
@@ -151,6 +162,7 @@ def analyse(events: list[Any], encounters: list[Any], amount_index: dict[str, in
     open_grounding: dict[str, dict[str, Any]] = {}
     grounding_by_guid: dict[str, dict[str, Any]] = {}
     consumables: dict[str, Counter] = defaultdict(Counter)
+    used: list[dict[str, Any]] = []
     boss_hp: dict[tuple[int, str], float] = {}
 
     for event in timed:
@@ -260,6 +272,8 @@ def analyse(events: list[Any], encounters: list[Any], amount_index: dict[str, in
             if spell_id in CONSUMABLES:
                 fight = fight_at(now)
                 consumables[source][CONSUMABLES[spell_id]] += 1
+                used.append({"t": now, "clock": event.timestamp.strftime("%H:%M:%S"), "who": source, "kind": CONSUMABLES[spell_id],
+                             "item": CONSUMABLE_ITEMS.get(spell_id, fields[10]), "fight": fight})
                 if fight is not None:
                     consumables[source]["in boss fights"] += 1
 
@@ -294,7 +308,7 @@ def analyse(events: list[Any], encounters: list[Any], amount_index: dict[str, in
             before = [u for u in uses if u["who"] == who and u["spell"] == spell and u["t"] <= fight["end"]]
             if not before or before[-1]["ready"] <= fight["start"]:
                 fight["unused"][spell].append(who)
-    return {"fights": fights, "breaks": breaks, "deaths": deaths, "consumables": consumables, "uses": uses, "groundings": groundings, "span": at(timed[-1].timestamp)}
+    return {"fights": fights, "breaks": breaks, "deaths": deaths, "consumables": consumables, "used": used, "uses": uses, "groundings": groundings, "span": at(timed[-1].timestamp)}
 
 
 # --------------------------------------------------------------------------- page
@@ -318,6 +332,9 @@ details.death{border-top:1px solid #232833;padding:7px 10px 7px 26px}details.dea
 details.death>summary{cursor:pointer;list-style-position:outside;padding-left:4px}
 details.death table{margin:8px 0 6px;font-size:13px}details.death td{padding:3px 10px}.heal{color:#5fd38a}.dmg{color:#f0a07b}.wrap{overflow-x:auto}
 h2{scroll-margin-top:54px}
+.drill{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer}.drill::before{content:"\\25b8";display:inline-block;width:16px;color:#8b95a3}
+.drill[aria-expanded=true]::before{content:"\\25be"}.drill:hover{text-decoration:underline}
+.items{background:#171a21}.items table{margin:6px 0;font-size:13px}.items td{padding:3px 10px}
 """
 
 
@@ -437,7 +454,7 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
             out.append(f"<tr><td>{g['clock']}</td><td>{where}</td><td>{who(g['who'])}</td><td>{status}</td><td>{detail}</td><td class='n'>{g['active']:.1f} s</td></tr>")
         out.append("</table></div>")
 
-    out.append("<h2 id='potions'>Potions and healthstones</h2><div class='muted'>Uses over the whole log, and how many of them were during bosses.</div>")
+    out.append("<h2 id='potions'>Potions and healthstones</h2><div class='muted'>Uses over the whole log, and how many of them were during bosses. Click a player to see exactly what was used, and when.</div>")
     columns = [c for c in CONSUMABLE_COLUMNS if any(v[c] for v in data["consumables"].values())]
     raiders = {d["who"] for d in deaths} | {u["who"] for u in uses} | set(data["consumables"])
     if columns:
@@ -446,7 +463,21 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
         for name in sorted(raiders, key=lambda n: (-sum(table[n][c] for c in columns) if n in table else 0, n)):
             row = table.get(name, Counter())
             cells = "".join(f"<td class='n'>{row[c] or '<span class=muted>-</span>'}</td>" for c in columns)
-            out.append(f"<tr><td>{who(name)}</td>{cells}<td class='n'>{sum(row[c] for c in columns)}</td><td class='n'>{row['in boss fights']}</td></tr>")
+            own = [u for u in data["used"] if u["who"] == name]
+            label = f"<button class='drill' aria-expanded='false' onclick='drill(this)'>{who(name)}</button>" if own else who(name)
+            out.append(f"<tr><td>{label}</td>{cells}<td class='n'>{sum(row[c] for c in columns)}</td><td class='n'>{row['in boss fights']}</td></tr>")
+            if own:
+                totals = ", ".join(f"<b>{count}x</b> {esc(item)}" for item, count in Counter(u["item"] for u in own).most_common())
+                places: dict[Optional[int], dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+                for u in own:
+                    fight = fights[u["fight"]] if u["fight"] is not None else None
+                    places[u["fight"]][u["item"]].append(clock(u["t"] - fight["start"]) if fight else u["clock"])
+                lines = []
+                for index in sorted(places, key=lambda i: (i is None, i or 0)):
+                    where = "<span class='muted'>Trash</span>" if index is None else esc(fights[index]["name"]) + ("" if fights[index]["kill"] else " <span class='wipe'>Wipe</span>")
+                    what = "; ".join(f"{esc(item)} <span class='muted'>{', '.join(times)}</span>" for item, times in places[index].items())
+                    lines.append(f"<tr><td>{where}</td><td>{what}</td></tr>")
+                out.append(f"<tr class='items' hidden><td colspan='{len(columns) + 3}'>{totals}<table>{''.join(lines)}</table></td></tr>")
         out.append("</table></div>")
 
     out.append("<h2 id='deaths'>Deaths per player</h2>")
@@ -464,9 +495,11 @@ def build_page(data: dict[str, Any], title: str, classes: dict[str, str]) -> str
         out.append("<p class='muted'>Nobody died.</p>")
     return (f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>Raid report</title>"
             f"<style>{STYLE}</style></head><body><main>{''.join(out)}</main><script>"
+ "function drill(btn){var row=btn.closest('tr').nextElementSibling;row.hidden=!row.hidden;btn.setAttribute('aria-expanded',String(!row.hidden));}"
  "function toggleFights(btn){var all=document.querySelectorAll('details.fight');var open=btn.textContent==='Expand all';"
  "all.forEach(function(d){d.open=open;});btn.textContent=open?'Collapse all':'Expand all';}"
- "document.querySelectorAll('a[href^="#f"]').forEach(function(a){a.addEventListener('click',function(){"
+ """document.querySelectorAll('a[href^="#f"]').forEach("""
+ "function(a){a.addEventListener('click',function(){"
  "var el=document.querySelector(a.getAttribute('href'));if(el&&el.tagName==='DETAILS')el.open=true;});});"
  "</script></body></html>")
 
