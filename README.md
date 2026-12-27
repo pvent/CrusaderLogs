@@ -31,6 +31,7 @@ Combat log post-processor for custom **TBC Classic 2.5.3** server logs (`WoWComb
    - Also writes a fun one-page summary for sharing: `*.awards.html`, and `*.awards.png` if Edge or Chrome is installed. Top damage and healing, odd deaths, falling damage, sheep breakers and similar. Turn it off with `--no-awards`.
 
 5. **Optional Companion Addon (HP/Resource Graphs, Classes, Gear)**
+   - https://github.com/pvent/CrusaderLogTracker
    - `addon/CrusaderLogTracker/` records raid and target HP/resources, each player's class, talents and gear, and pet owners.
    - The parser finds its data automatically and fills in the HP/resource fields, uses the recorded classes, and writes one `COMBATANT_INFO` line per player at each pull.
    - **Completely optional**: without the addon, or with `--no-companion`, the parser runs standalone.
