@@ -141,6 +141,7 @@ See [`addon/CrusaderLogTracker/README.md`](addon/CrusaderLogTracker/README.md) f
 
 [`addon/CrusaderRaidTools`](addon/CrusaderRaidTools/README.md) is a separate addon for raid leading: cooldowns, buff check and
 click-to-cast rebuffing, crowd control breaks and invites. The parser does not need it.
+https://github.com/pvent/CrusaderLogTracker
 
 ## Known Limits
 

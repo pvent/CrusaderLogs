@@ -1,8 +1,0 @@
-## Interface: 20503
-## Title: CrusaderLogTracker
-## Notes: HP, resource, class, talent and gear recorder for CrusaderLogs Warcraft Logs post-processing.
-## Author: pvent
-## Version: 2.3.0
-## SavedVariables: CrusaderLogTrackerDB
-
-CrusaderLogTracker.lua
