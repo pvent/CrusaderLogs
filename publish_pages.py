@@ -14,7 +14,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
-DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# Raids published before the start time was added have only the date.
+DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:-\d{6})?$")
 WCL_RE = re.compile(r"^(?:https?://)?((?:[a-z0-9-]+\.)?warcraftlogs\.com)/(?:[a-z]{2}/)?reports/((?:a:)?[A-Za-z0-9]+)(?:[/?#].*)?$")
 AWARD_TITLE_RE = re.compile(r"<section class='card'><h2>(.*?)</h2>")
 
@@ -25,6 +26,24 @@ def clean_wcl_url(url: str) -> str:
     if not match:
         raise ValueError(f"Not a Warcraft Logs report link: {url} (expected https://...warcraftlogs.com/reports/<code>)")
     return f"https://{match.group(1)}/reports/{match.group(2)}"
+
+
+def raid_when(raid_day: str) -> str:
+    """Folder name as shown to people: 2026-12-28-204114 becomes 2026-12-28 20:41."""
+    day, time = raid_day[:10], raid_day[11:]
+    return f"{day} {time[:2]}:{time[2:4]}" if DATE_DIR_RE.match(raid_day) and time else raid_day
+
+
+def find_published(published: list[str], wanted: Optional[str]) -> str:
+    """The raid folder meant by a full name, by a day with one raid, or by nothing (the newest)."""
+    matches = published[-1:] if wanted is None else [p for p in published if p == wanted]
+    if not matches and wanted is not None and len(wanted) == 10:
+        matches = [p for p in published if p.startswith(f"{wanted}-")]
+    if len(matches) > 1:
+        raise ValueError(f"Several raids on {wanted}, choose one: {', '.join(matches)}")
+    if not matches:
+        raise ValueError(f"No published raid for {wanted or 'any day'}. Published: {', '.join(published) or 'none'}")
+    return matches[0]
 
 
 def read_meta(folder: Path) -> dict[str, Any]:
@@ -85,15 +104,15 @@ li a:hover{border-color:#6cb8f0}.date{font-size:18px;font-weight:600;color:#fff}
 
 
 def build_index(root: Path) -> str:
-    """Build root index.html listing all YYYY-MM-DD raid folders newest-first."""
+    """Build root index.html listing all raid folders newest-first."""
     entries = []
     for folder in sorted((p for p in root.iterdir() if p.is_dir() and DATE_DIR_RE.match(p.name)), reverse=True):
         if not any((folder / name).is_file() for name in ("index.html", "report.html", "awards.html")):
             continue
         meta = read_meta(folder)
         title, summary = str(meta.get("title", "")).strip(), str(meta.get("summary", "")).strip()
-        heading = title or folder.name
-        sub_parts = ([folder.name] if title else []) + ([summary] if summary else [])
+        heading = title or raid_when(folder.name)
+        sub_parts = ([raid_when(folder.name)] if title else []) + ([summary] if summary else [])
         meta_html = f'<div class="meta">{html.escape(" · ".join(sub_parts))}</div>' if sub_parts else ""
         entries.append(
             f'<li><a href="{folder.name}/"><div><div class="date">{html.escape(heading)}</div>{meta_html}</div>'
@@ -120,8 +139,8 @@ iframe{flex:1;width:100%;border:0;background:#111318}
 
 def build_raid_page(raid_day: str, title: str, summary: str, has_report: bool, has_awards: bool, has_png: bool, wcl: str = "") -> str:
     """Single shareable container page (<raid_day>/) switching between Report, Awards, and PNG."""
-    heading = title or raid_day
-    sub = " · ".join(p for p in (raid_day if title else "", summary) if p)
+    heading = title or raid_when(raid_day)
+    sub = " · ".join(p for p in (raid_when(raid_day) if title else "", summary) if p)
     default_tab = "report" if has_report else "awards"
     tabs = []
     if has_report:
@@ -193,9 +212,7 @@ def publish_to_pages(
             git("worktree", "add", "--force", "-B", branch, str(wt), f"origin/{branch}")
             if not files:
                 published = sorted(p.name for p in wt.iterdir() if p.is_dir() and DATE_DIR_RE.match(p.name))
-                if not published or raid_day not in (None, *published):
-                    raise ValueError(f"No published raid for {raid_day or 'any day'}. Published: {', '.join(published) or 'none'}")
-                raid_day = raid_day or published[-1]
+                raid_day = find_published(published, raid_day)
             target = wt / raid_day
             target.mkdir(parents=True, exist_ok=True)
             for name, src in files.items():
@@ -207,7 +224,7 @@ def publish_to_pages(
             if wcl:
                 meta["wcl"] = wcl
             if meta:
-                meta["date"] = raid_day
+                meta["date"] = raid_day[:10]
                 (target / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
             (target / "index.html").write_text(
                 build_raid_page(

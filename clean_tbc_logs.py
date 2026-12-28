@@ -55,6 +55,8 @@ HARD_COMBAT_EVENTS = {
     "SWING_DAMAGE", "SWING_MISSED", "DAMAGE_SHIELD", "DAMAGE_SPLIT",
     "ENVIRONMENTAL_DAMAGE",
 }
+# After a kill the same boss only counts again as a new spawn, and not within this time.
+RESPAWN_SECONDS = 300.0
 
 DEFAULT_DEFINITIONS: dict[str, Any] = {
     "schema_version": 1,
@@ -219,6 +221,12 @@ def raid_date(moment: datetime, log_path: Path) -> datetime:
     return day.replace(year=changed.year - 1) if day > changed + timedelta(days=1) else day
 
 
+def raid_id(start: datetime) -> str:
+    """Name of one raid's folder and page. The first pull is part of it, so raids on one day stay apart
+    and parsing the same log again updates the same raid."""
+    return f"{start:%Y-%m-%d-%H%M%S}"
+
+
 def build_output_path(
     input_path: Path,
     explicit_output: Optional[Path],
@@ -227,7 +235,7 @@ def build_output_path(
     pet_rewrites: int,
     raid_day: Optional[datetime] = None,
 ) -> Path:
-    """One folder per raid day, next to the input log or in the given folder. A given file name is used as is."""
+    """One folder per raid, next to the input log or in the given folder. A given file name is used as is."""
     if explicit_output is not None:
         if explicit_output.is_dir() or not explicit_output.suffix:
             target_dir = explicit_output
@@ -236,7 +244,7 @@ def build_output_path(
     else:
         target_dir = input_path.parent
     if raid_day is not None:
-        return target_dir / f"Raid {raid_day:%Y-%m-%d}" / f"{raid_day:%Y-%m-%d}{input_path.suffix}"
+        return target_dir / f"Raid {raid_id(raid_day)}" / f"{raid_id(raid_day)}{input_path.suffix}"
 
     return target_dir / f"{input_path.stem}_clean{input_path.suffix}"
 
@@ -1626,6 +1634,7 @@ def find_start(
     definition: dict[str, Any],
     confirm_window: float,
     start_from: int = 0,
+    killed_guids: frozenset[str] | set[str] = frozenset(),
 ) -> Optional[int]:
     members = definition["members"]
     start_targets = definition.get("start_targets", [])
@@ -1649,7 +1658,7 @@ def find_start(
         dest_id = extract_npc_id(event.dest_guid)
         involves_start = (source_id in start_ids or dest_id in start_ids or
                           event.source_name in start_names or event.dest_name in start_names)
-        if not involves_start:
+        if not involves_start or event.source_guid in killed_guids or event.dest_guid in killed_guids:
             continue
         if event.event_type in CANDIDATE_EVENTS:
             candidates.append(idx)
@@ -1720,8 +1729,9 @@ def detect_encounters(
         }
 
         search_from = 0
+        killed_guids: set[str] = set()
         while search_from < len(events):
-            start_index = find_start(events, definition, confirm_window, start_from=search_from)
+            start_index = find_start(events, definition, confirm_window, start_from=search_from, killed_guids=killed_guids)
             if start_index is None:
                 break
 
@@ -1811,7 +1821,11 @@ def detect_encounters(
                         confirmed_deaths=list(deaths_by_member.values()),
                         seen_member_guids={k: sorted(v) for k, v in seen_guids.items()}, warnings=[]
                     ))
-                    search_from = len(events)
+                    # One log can hold a second raid with the same boss.
+                    killed_guids.update(*seen_guids.values())
+                    respawn = end_event.timestamp + timedelta(seconds=RESPAWN_SECONDS)
+                    search_from = next((i for i in range(idx + 1, len(events))
+                                        if (at := events[i].timestamp) is not None and at >= respawn), len(events))
                     attempt_closed = True
                     break
 
@@ -1981,7 +1995,7 @@ def main() -> int:
                         help="WoW client root directory (uses <wow-dir>/_classic_/Logs)")
     parser.add_argument("--log-dir", type=Path, default=None,
                         help="Direct path to the WoW Logs directory")
-    parser.add_argument("-o", "--output", type=Path, help="Target directory (gets one folder per raid day), or an exact output file")
+    parser.add_argument("-o", "--output", type=Path, help="Target directory (gets one folder per raid), or an exact output file")
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(
         "--purge",
@@ -2018,7 +2032,8 @@ def main() -> int:
                          help="GitHub Pages branch name used by --publish (default: pages)")
     parser.add_argument("--wcl", metavar="URL",
                          help="Add this Warcraft Logs report link to a published raid (the newest one) and exit, without parsing a log")
-    parser.add_argument("--raid-day", metavar="YYYY-MM-DD", help="With --wcl: the published raid that gets the link")
+    parser.add_argument("--raid-day", metavar="YYYY-MM-DD[-HHMMSS]",
+                         help="With --wcl: the published raid that gets the link. The time is needed if that day has several raids")
     parser.add_argument("--no-absorb-reconstruction", action="store_true",
                          help="Do not add SPELL_ABSORBED lines that credit shields to their caster")
     parser.add_argument("--no-self-damage-heuristics", action="store_true",
@@ -2116,7 +2131,7 @@ def main() -> int:
         args.confirm_window_seconds,
         wipe_idle_seconds=args.wipe_idle_seconds,
     )
-    # The first boss decides the day, so a raid that runs past midnight stays together.
+    # The first boss decides the day and time, so a raid that runs past midnight stays together.
     raid_start = encounters[0].start_timestamp if encounters else next((e.timestamp for e in events if e.timestamp is not None), None)
     resolved_day = raid_date(raid_start, input_path) if raid_start else None
     output_path = build_output_path(
@@ -2172,7 +2187,7 @@ def main() -> int:
     published_url = None
     player_classes = {info["name"]: info["class"] for info in diagnostics["inferred_player_classes"].values()}
     from publish_pages import publish_to_pages, raid_label, recent_award_titles
-    day_label = f"{resolved_day:%Y-%m-%d}" if resolved_day else output_path.stem
+    day_label = raid_id(resolved_day) if resolved_day else output_path.stem
     raid_title = raid_label(encounters)
     date_label = f"{raid_start.day} {raid_start:%B}" if raid_start else resolved_input.name
     page_title = f"{raid_title} — {date_label}" if raid_title else date_label

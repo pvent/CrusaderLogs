@@ -93,17 +93,19 @@ python clean_tbc_logs.py -o "D:\ProcessedLogs"
 
 ### Where the Results Go
 
-Every run writes into one folder per raid day, next to the combat log or inside the `-o` folder:
+Every raid gets its own folder, named after the day and time of the first pull, next to the combat log or inside the `-o` folder:
 
 ```
-Logs\Raid 2026-12-23\
-  2026-12-23.txt       upload this one to Warcraft Logs
-  report.html          raid report
-  awards.html / .png   raid awards
-  diagnostics.json     technical details
+Logs\Raid 2026-12-23-200114\
+  2026-12-23-200114.txt  upload this one to Warcraft Logs
+  report.html            raid report
+  awards.html / .png     raid awards
+  diagnostics.json       technical details
 ```
 
-The day is that of the first boss, so a raid past midnight stays in one folder. Several logs from one day share it.
+The published page uses the same name, so several raids on one day never replace each other. Parsing the same log again
+updates its own raid. A raid past midnight stays in one folder. One log makes one raid page, even if it covers several instances.
+Without a file name only the newest log is parsed; give the path to parse an earlier one.
 
 ### Adding the Warcraft Logs Link
 
@@ -113,9 +115,11 @@ The link only exists after the upload, so add it afterwards. This does not parse
 # Newest published raid
 python clean_tbc_logs.py --wcl "https://classic.warcraftlogs.com/reports/<code>"
 
-# An older one
-python clean_tbc_logs.py --raid-day 2026-12-23 --wcl "https://classic.warcraftlogs.com/reports/<code>"
+# An older one (the exact command is printed after publishing)
+python clean_tbc_logs.py --raid-day 2026-12-23-200114 --wcl "https://classic.warcraftlogs.com/reports/<code>"
 ```
+
+The date alone is enough if only one raid was published that day.
 
 The raid page gets a **Warcraft Logs** button. Publishing the same raid again keeps it.
 

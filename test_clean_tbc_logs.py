@@ -424,7 +424,7 @@ class ReportedIssueTests(unittest.TestCase):
         self.assertEqual(get_latest_combat_log(logs).name, "WoWCombatLog-1.txt")
         self.assertEqual(find_companion_data([logs]), saved / "CrusaderLogTracker.lua")
 
-    def test_results_go_into_one_folder_per_raid_day(self):
+    def test_results_go_into_one_folder_per_raid(self):
         log = self.dir / "WoWCombatLog-1.txt"
         log.write_text("x", encoding="utf-8")
         changed = datetime(2027, 1, 1, 0, 30).timestamp()
@@ -432,12 +432,26 @@ class ReportedIssueTests(unittest.TestCase):
         day = raid_date(datetime(2026, 12, 31, 20, 0), log)  # parsed logs always say 2026
         self.assertEqual(day.year, 2026)
         self.assertEqual(raid_date(datetime(2026, 1, 1, 0, 10), log).year, 2027)
-        name = "2026-12-31.txt"
-        def path(output):
-            return build_output_path(log, output, True, True, 0, day)
-        self.assertEqual(path(None), self.dir / "Raid 2026-12-31" / name)
-        self.assertEqual(path(self.dir / "new"), self.dir / "new" / "Raid 2026-12-31" / name)
+        name = "2026-12-31-200000.txt"
+        def path(output, start=day):
+            return build_output_path(log, output, True, True, 0, start)
+        self.assertEqual(path(None), self.dir / "Raid 2026-12-31-200000" / name)
+        self.assertEqual(path(self.dir / "new"), self.dir / "new" / "Raid 2026-12-31-200000" / name)
+        self.assertNotEqual(path(None), path(None, day.replace(hour=22)))
         self.assertEqual(path(self.dir / "exact.txt"), self.dir / "exact.txt")
+
+    def test_same_boss_killed_twice_in_one_log_gives_two_kills(self):
+        def boss(spawn):
+            return f'Creature-0-1-0-0-19044-00000000{spawn},"Gruul the Dragonkiller",0x10a48,0x0'
+        def hit(at, spawn):
+            return f'12/28 {at}.000  SPELL_DAMAGE,{self.PALA},"Pala",0x511,0x0,{boss(spawn)},1,"Hit",0x1,100,100,0,0,0,0\n'
+        def died(at, spawn):
+            return f"12/28 {at}.000  UNIT_DIED,0000000000000000,nil,0x80000000,0x80000000,{boss(spawn)}\n"
+        text = (hit("19:00:00", "01") + died("19:00:20", "01") + hit("19:00:21", "01") + hit("19:10:00", "01")  # leftovers, no new pull
+                + hit("21:00:00", "02") + hit("21:05:00", "02") + died("21:05:20", "02"))
+        events, _ = self.parse(text)
+        found = detect_encounters(events, load_definitions(None), confirm_window=8.0)
+        self.assertEqual([(e.status, e.start_line_number) for e in found], [("completed", 1), ("wipe", 5), ("completed", 6)])
 
     def test_encounter_ids_match_the_game_table(self):
         found = {e["name"]: (e["encounter_id"], e["instance_id"]) for e in load_definitions(None)["encounters"]}
@@ -654,6 +668,20 @@ class ReportedIssueTests(unittest.TestCase):
         self.assertEqual(recent_award_titles(repo, "2026-12-25"), [{"Can't touch this"}])
         with self.assertRaises(ValueError):
             publish_to_pages(repo, "2026-01-01", {}, wcl=link)
+        # Raids on one day get their own page and link; the older date-only page stays.
+        early, late = "2026-12-28-193000", "2026-12-28-220500"
+        for raid, title in ((early, "Zul'Aman"), (late, "Karazhan")):
+            publish_to_pages(repo, raid, {"awards.html": awards_file}, title=title, summary="1 kills")
+        publish_to_pages(repo, early, {}, wcl=link)
+        self.assertIn(link, git("show", f"origin/pages:{early}/index.html"))
+        self.assertNotIn(link, git("show", f"origin/pages:{late}/index.html"))
+        index = git("show", "origin/pages:index.html")
+        self.assertEqual([index.count(f'href="{raid}/"') for raid in (early, late, "2026-12-25")], [1, 1, 1])
+        self.assertLess(index.index(late), index.index(early))
+        self.assertIn("2026-12-28 22:05", index)
+        self.assertEqual(len(recent_award_titles(repo, late)), 2)
+        with self.assertRaisesRegex(ValueError, "Several raids"):
+            publish_to_pages(repo, "2026-12-28", {}, wcl=link)
         for bad in ("https://evil.example/reports/AbC123", "https://notwarcraftlogs.com/reports/a", "https://classic.warcraftlogs.com/guild/1"):
             with self.assertRaises(ValueError):
                 clean_wcl_url(bad)
